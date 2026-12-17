@@ -2,19 +2,18 @@ import React, { useEffect, useState, useCallback } from 'react';
 import {
   Pause,
   Play,
-  Map as MapIcon,
   Sliders,
   Code2,
-  FlaskConical,
+  Activity,
+  Server,
 } from 'lucide-react';
 import { BotConfig, BotMessages, BotRuntimeState } from './types/bot';
-import { AbkMonitorMap } from './components/AbkMonitorMap';
 import { TelegramFeedPanel } from './components/TelegramFeedPanel';
 import { ScenarioSimulator } from './components/ScenarioSimulator';
 import { ConfigAndMessagesView } from './components/ConfigAndMessagesView';
 import { PythonCodebaseView } from './components/PythonCodebaseView';
 
-type NavTab = 'overview' | 'simulator' | 'config' | 'code';
+type NavTab = 'overview' | 'config' | 'code';
 
 export default function App() {
   const [state, setState] = useState<BotRuntimeState | null>(null);
@@ -43,7 +42,7 @@ export default function App() {
         setError(null);
       };
       es.onerror = () => {
-        // SSE auto-reconnects; keep quiet unless initial load failed
+        // SSE auto-reconnects
       };
     } catch {
       // Fallback handled by initial fetch
@@ -130,16 +129,15 @@ export default function App() {
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Brand wordmark */}
           <span className="text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-            ABK Monitor · Ірпінь
+            Ірпінь · Бот тривог
           </span>
 
           {/* Zone 2: Concise single-line navigation links */}
           <nav className="flex items-center gap-1 sm:gap-6 overflow-x-auto">
             {[
-              { id: 'overview', label: 'Карта і стрічка', icon: MapIcon },
-              { id: 'simulator', label: 'Симулятор логіки', icon: FlaskConical },
+              { id: 'overview', label: 'Пульт і тестування', icon: Activity },
               { id: 'config', label: 'CONFIG і шаблони', icon: Sliders },
-              { id: 'code', label: 'Код Python', icon: Code2 },
+              { id: 'code', label: 'Код 24/7 (Python)', icon: Code2 },
             ].map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -188,9 +186,8 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Admin Panel Status Strip (Section 9 requirement: Bot status & last message time) */}
+        {/* Admin Panel Status Strip */}
         <section
           aria-label="Статус бота в панелі адміністратора"
           className="grid grid-cols-2 md:grid-cols-5 border border-slate-800 rounded-xl bg-slate-900/70 divide-y md:divide-y-0 md:divide-x divide-slate-800"
@@ -244,33 +241,71 @@ export default function App() {
           </div>
 
           <div className="p-4 col-span-2 md:col-span-1">
-            <div className="text-xs text-slate-400">Джерело та канал</div>
+            <div className="text-xs text-slate-400">Автономний режим 24/7</div>
             <div className="text-sm font-semibold text-slate-100 mt-1 truncate">
-              {activeSourceLabel}
+              {state.autonomousMode === 'live_env'
+                ? 'Серверний воркер активний'
+                : activeSourceLabel}
             </div>
             <div className="text-xs text-slate-500 mt-0.5">
-              {state.config.channelMode === 'production'
-                ? 'Бойовий канал'
-                : 'Тестовий канал'}{' '}
-              · Опитування {state.config.pollIntervalSec}с
+              {state.autonomousMode === 'live_env'
+                ? 'Працює на сервері без браузера'
+                : 'Деплой 24/7 у вкладці Код'}
             </div>
           </div>
         </section>
 
-        {/* Active View */}
         {activeTab === 'overview' && (
           <div className="space-y-6">
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
+            {/* Autonomous 24/7 notice banner */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <Server className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-slate-300 leading-relaxed">
+                  {state.autonomousMode === 'live_env' ? (
+                    <span>
+                      <strong className="text-slate-100">Серверний воркер 24/7 запущено:</strong>{' '}
+                      токен бота і джерела тривог активні у змінних середовища. Опитування API кожні{' '}
+                      <span className="font-mono">{state.config.pollIntervalSec}с</span> та команди{' '}
+                      <span className="font-mono">/pause /resume /latency</span> працюють на сервері навіть після виходу з акаунту.
+                    </span>
+                  ) : (
+                    <span>
+                      <strong className="text-slate-100">Для роботи 24/7 без входу в акаунт:</strong>{' '}
+                      перейдіть у вкладку <strong className="text-slate-100">Код 24/7 (Python)</strong>, завантажте готовий архів і запустіть на постійному сервері (Railway, Fly.io або VPS із <span className="font-mono">systemd</span>) — або додайте <span className="font-mono">BOT_TOKEN</span> та <span className="font-mono">ALERTS_IN_UA_TOKEN</span> у змінні середовища сервера.
+                    </span>
+                  )}
+                </div>
+              </div>
+              {state.autonomousMode !== 'live_env' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('code')}
+                  className="px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  Відкрити 24/7 деплой
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
               <div className="xl:col-span-7">
-                <AbkMonitorMap
-                  oblasts={state.oblasts}
-                  currentLevel={state.currentLevel}
-                  activeVectors={state.activeVectors}
-                  yellowDistanceKm={state.config.yellowDistanceKm}
-                  redDistanceKm={state.config.redDistanceKm}
-                  onToggleOblast={(oblastId) =>
-                    postJson('/api/abk/toggle-oblast', { oblastId })
+                <ScenarioSimulator
+                  state={state}
+                  onTelethonSignal={(payload) =>
+                    postJson('/api/simulate/telethon-signal', payload)
                   }
+                  onOfficialAlert={(active, forceRed) =>
+                    postJson('/api/simulate/official-alert', { active, forceRed })
+                  }
+                  onClockChange={(time, weekday) =>
+                    postJson('/api/simulate/clock', { time, weekday })
+                  }
+                  onOutage={(action) => postJson('/api/simulate/outage', { action })}
+                  onRateLimit={(retryAfterSec) =>
+                    postJson('/api/simulate/rate-limit', { retryAfterSec })
+                  }
+                  onReset={() => postJson('/api/reset')}
                 />
               </div>
               <div className="xl:col-span-5">
@@ -284,60 +319,6 @@ export default function App() {
                   }
                 />
               </div>
-            </div>
-
-            {/* Quick scenario bar right below so user can test immediately */}
-            <ScenarioSimulator
-              state={state}
-              onTelethonSignal={(payload) =>
-                postJson('/api/simulate/telethon-signal', payload)
-              }
-              onOfficialAlert={(active, forceRed) =>
-                postJson('/api/simulate/official-alert', { active, forceRed })
-              }
-              onClockChange={(time, weekday) =>
-                postJson('/api/simulate/clock', { time, weekday })
-              }
-              onOutage={(action) => postJson('/api/simulate/outage', { action })}
-              onRateLimit={(retryAfterSec) =>
-                postJson('/api/simulate/rate-limit', { retryAfterSec })
-              }
-              onReset={() => postJson('/api/reset')}
-            />
-          </div>
-        )}
-
-        {activeTab === 'simulator' && (
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-            <div className="xl:col-span-7">
-              <ScenarioSimulator
-                state={state}
-                onTelethonSignal={(payload) =>
-                  postJson('/api/simulate/telethon-signal', payload)
-                }
-                onOfficialAlert={(active, forceRed) =>
-                  postJson('/api/simulate/official-alert', { active, forceRed })
-                }
-                onClockChange={(time, weekday) =>
-                  postJson('/api/simulate/clock', { time, weekday })
-                }
-                onOutage={(action) => postJson('/api/simulate/outage', { action })}
-                onRateLimit={(retryAfterSec) =>
-                  postJson('/api/simulate/rate-limit', { retryAfterSec })
-                }
-                onReset={() => postJson('/api/reset')}
-              />
-            </div>
-            <div className="xl:col-span-5">
-              <TelegramFeedPanel
-                posts={state.channelPosts}
-                adminMessages={state.adminMessages}
-                channelMode={state.config.channelMode}
-                adminTelegramId={state.config.adminTelegramId}
-                onRunAdminCommand={(command, senderId) =>
-                  postJson('/api/admin/command', { command, senderId })
-                }
-              />
             </div>
           </div>
         )}

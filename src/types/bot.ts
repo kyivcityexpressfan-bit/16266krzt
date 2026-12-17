@@ -25,7 +25,6 @@ export interface BotConfig {
   testChannelId: string;
   prodChannelId: string;
   adminTelegramId: string;
-  abkMonitorUrl: string;
   monitoringChannels: MonitoringChannel[];
 }
 
@@ -75,26 +74,6 @@ export interface SourceHealth {
   adminAlerted: boolean;
 }
 
-export interface OblastStatus {
-  id: string;
-  nameUk: string;
-  nameEn: string;
-  alert: boolean;
-  alertType?: 'air' | 'artillery' | 'threat';
-  updatedAt: string;
-}
-
-export interface TargetVector {
-  id: string;
-  label: string;
-  originOblast: string;
-  distanceKm: number;
-  bearingDeg: number;
-  confirmedBy: string[];
-  createdAtIso: string;
-  status: 'pending_confirmation' | 'confirmed' | 'suppressed_cooldown' | 'blocked_opsec';
-}
-
 export interface BotRuntimeState {
   currentLevel: AlertLevel;
   officialApiAlertActive: boolean;
@@ -103,7 +82,8 @@ export interface BotRuntimeState {
   morningStatusSentForCurrentAlert: boolean;
   paused: boolean;
   manualOverrideActive: boolean;
-  simulatedKyivTime: string | null; // null = live Europe/Kyiv clock, or "HH:MM" + weekday
+  autonomousMode: 'live_env' | 'simulation';
+  simulatedKyivTime: string | null; // null = live Europe/Kyiv clock, or "HH:MM"
   simulatedKyivWeekday: number; // 1-7
   effectiveKyivTime: string;
   effectiveKyivWeekday: number;
@@ -122,8 +102,6 @@ export interface BotRuntimeState {
     backup: SourceHealth;
     telethon: SourceHealth;
   };
-  oblasts: OblastStatus[];
-  activeVectors: TargetVector[];
   channelPosts: TelegramPost[];
   adminMessages: AdminMessage[];
   latencyHistory: LatencySample[];
@@ -131,7 +109,7 @@ export interface BotRuntimeState {
     id: string;
     timestampIso: string;
     kyivTimeStr: string;
-    category: 'logic' | 'schedule' | 'opsec' | 'health' | 'abk' | 'telegram';
+    category: 'logic' | 'schedule' | 'opsec' | 'health' | 'telegram';
     message: string;
   }[];
   config: BotConfig;

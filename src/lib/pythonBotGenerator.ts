@@ -29,7 +29,7 @@ MESSAGES = {
     "all_clear": """${escapePy(messages.allClear)}""",
 }
 
-# Заборонені патерни (ПВО, місця прильотів, точні координати) — фільтр безпеки
+# Заборонені патерни (ППО, місця прильотів, точні координати) — фільтр безпеки
 OPSEC_FORBIDDEN_PATTERNS = [
     r"\\bппо\\b",
     r"\\bпво\\b",
@@ -49,8 +49,8 @@ config.py — Уся конфігурація бота тривог для м. �
 Секрети читаються виключно зі змінних середовища (GitHub Secrets / Hosting ENV).
 """
 import os
-from dataclasses import dataclass, field
-from typing import List, Dict, Any
+from dataclasses import dataclass
+from typing import Dict, Any
 
 @dataclass(frozen=True)
 class Secrets:
@@ -60,7 +60,6 @@ class Secrets:
     TELETHON_API_ID: int = int(os.getenv("TELETHON_API_ID", "0") or 0)
     TELETHON_API_HASH: str = os.getenv("TELETHON_API_HASH", "")
     TELETHON_SESSION: str = os.getenv("TELETHON_SESSION", "")
-    ABK_API_KEY: str = os.getenv("ABK_API_KEY", "")
 
 CONFIG: Dict[str, Any] = {
     # Інтервал опитування офіційних API (1-2 секунди)
@@ -72,7 +71,6 @@ CONFIG: Dict[str, Any] = {
     # Цільовий регіон (Київська область / Бучанський район / Ірпінь)
     "KYIV_OBLAST_UID": 14,
     "IRPIN_HROMADA_ID": "1097",
-    "IRPIN_COORDS": (50.5218, 30.2506),
 
     # Графік публікації в канал (Europe/Kyiv)
     "TIMEZONE": "Europe/Kyiv",
@@ -93,11 +91,9 @@ CONFIG: Dict[str, Any] = {
     "PROD_CHANNEL_ID": os.getenv("PROD_CHANNEL_ID", "${config.prodChannelId}"),
     "ADMIN_TELEGRAM_ID": int(os.getenv("ADMIN_TELEGRAM_ID", "${config.adminTelegramId}") or 0),
 
-    # Інтеграція з картою ABK Monitor
-    "ABK_MONITOR_URL": os.getenv("ABK_MONITOR_URL", "${config.abkMonitorUrl}"),
     "STATE_FILE": os.getenv("STATE_FILE", "data/bot_state.json"),
 
-    # Моніторингові канали та їх пріоритет (Telethon reader)
+    # Моніторингові канали та їх пріоритет (окремий Telethon акаунт-читач)
     "MONITORING_CHANNELS": [
 ${channelsPy}
     ],
@@ -168,25 +164,28 @@ class AlertsClient:
 
     async def fetch_active_alerts(self, oblast_uid: int) -> Tuple[bool, List[Dict[str, Any]], str]:
         """Повертає (is_kyiv_oblast_active, all_active_regions, source_used)."""
-        try:
-            active, regions = await self._fetch_alerts_in_ua(oblast_uid)
-            self.primary_down_since = None
-            self.active_source = "alerts.in.ua"
-            return active, regions, self.active_source
-        except Exception:
-            if self.primary_down_since is None:
-                self.primary_down_since = time.monotonic()
+        if self.primary_token:
+            try:
+                active, regions = await self._fetch_alerts_in_ua(oblast_uid)
+                self.primary_down_since = None
+                self.active_source = "alerts.in.ua"
+                return active, regions, self.active_source
+            except Exception:
+                if self.primary_down_since is None:
+                    self.primary_down_since = time.monotonic()
 
-        # Резервне джерело ukrainealarm.com
-        try:
-            active, regions = await self._fetch_ukrainealarm(oblast_uid)
-            self.backup_down_since = None
-            self.active_source = "ukrainealarm.com"
-            return active, regions, self.active_source
-        except Exception as exc:
-            if self.backup_down_since is None:
-                self.backup_down_since = time.monotonic()
-            raise RuntimeError(f"Усі офіційні API недоступні: {exc}") from exc
+        if self.backup_token:
+            try:
+                active, regions = await self._fetch_ukrainealarm(oblast_uid)
+                self.backup_down_since = None
+                self.active_source = "ukrainealarm.com"
+                return active, regions, self.active_source
+            except Exception as exc:
+                if self.backup_down_since is None:
+                    self.backup_down_since = time.monotonic()
+                raise RuntimeError(f"Усі офіційні API недоступні: {exc}") from exc
+
+        raise RuntimeError("Не вказано жодного токена API тривог")
 
     async def _fetch_alerts_in_ua(self, oblast_uid: int) -> Tuple[bool, List[Dict[str, Any]]]:
         url = "https://api.alerts.in.ua/v1/alerts/active.json"
@@ -195,7 +194,7 @@ class AlertsClient:
             resp.raise_for_status()
             data = await resp.json()
             alerts = data.get("alerts", [])
-            active = any(a.get("location_uid") == str(oblast_uid) for a in alerts)
+            active = any(str(a.get("location_uid")) == str(oblast_uid) for a in alerts)
             return active, alerts
 
     async def _fetch_ukrainealarm(self, oblast_uid: int) -> Tuple[bool, List[Dict[str, Any]]]:
@@ -214,6 +213,7 @@ telethon_listener.py — Подійне читання моніторингов�
 акаунт-читач Telethon (без опитування).
 """
 import re
+import time
 from typing import Callable, Awaitable, Dict, Any
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
@@ -241,6 +241,7 @@ async def start_telethon_listener(
 
     @client.on(events.NewMessage(chats=list(enabled.keys())))
     async def handle_new_message(event):
+        detect_perf = time.perf_counter()
         raw_text = event.raw_text or ""
         lower = raw_text.lower()
         if not any(kw in lower for kw in TARGET_KEYWORDS):
@@ -248,7 +249,6 @@ async def start_telethon_listener(
 
         ok, _ = sanitize_opsec(raw_text)
         if not ok:
-            # Сигнал містить чутливі дані (ППО / приліт) — відхиляємо
             return
 
         dist_match = DISTANCE_RE.search(raw_text)
@@ -262,48 +262,17 @@ async def start_telethon_listener(
             "priority": meta["priority"],
             "distance_km": distance_km,
             "target_key": "air_target_kyiv_nw",
-            "detected_at_perf": event.date.timestamp(),
+            "detect_perf": detect_perf,
         })
 
     await client.start()
     return client
 `;
 
-  const abkClientPy = `# -*- coding: utf-8 -*-
-"""
-abk_client.py — Надсилання подій бота на карту ABK Monitor
-(підсвітка областей та статус у панелі адміністратора).
-"""
-import aiohttp
-from typing import Dict, Any
-
-class ABKMonitorClient:
-    def __init__(self, session: aiohttp.ClientSession, base_url: str, api_key: str):
-        self.session = session
-        self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
-
-    async def push_event(self, payload: Dict[str, Any]) -> None:
-        if not self.base_url:
-            return
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        try:
-            async with self.session.post(
-                f"{self.base_url}/api/abk/events",
-                json=payload,
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=1.5),
-            ) as resp:
-                resp.raise_for_status()
-        except Exception:
-            # Не блокуємо основний цикл Telegram при тимчасовому таймауті карти
-            pass
-`;
-
   const botPy = `# -*- coding: utf-8 -*-
 """
-bot.py — Головний асинхронний рушій бота тривог для м. Ірпінь.
-Працює повністю в пам'яті з постійними з'єднаннями (без холодних стартів).
+bot.py — Автономний 24/7 асинхронний бот тривог для м. Ірпінь.
+Працює на постійному сервері (VPS / Fly.io / Railway) незалежно від браузера чи акаунту.
 """
 import asyncio
 import time
@@ -316,7 +285,6 @@ from messages import MESSAGES
 from state_store import StateStore
 from alerts_client import AlertsClient
 from telethon_listener import start_telethon_listener
-from abk_client import ABKMonitorClient
 
 KYIV_TZ = ZoneInfo(CONFIG["TIMEZONE"])
 
@@ -327,11 +295,10 @@ class IrpinAlertBot:
         self.state = self.store.state
         self.session: aiohttp.ClientSession | None = None
         self.alerts_client: AlertsClient | None = None
-        self.abk_client: ABKMonitorClient | None = None
         self.early_signals: list[dict] = []
         self.last_target_sent_ts: dict[str, float] = {}
         self.latency_samples: list[float] = []
-        self.was_within_schedule = False
+        self.was_within_schedule = self.is_within_schedule(datetime.now(KYIV_TZ))
         self.primary_alerted_down = False
 
     def target_channel_id(self) -> str:
@@ -396,7 +363,7 @@ class IrpinAlertBot:
         })
 
     async def on_early_signal(self, sig: dict) -> None:
-        detect_perf = time.perf_counter()
+        detect_perf = sig.get("detect_perf", time.perf_counter())
         now_mono = time.monotonic()
         window = CONFIG["CONFIRM_WINDOW_SEC"]
         self.early_signals = [s for s in self.early_signals if now_mono - s["ts"] <= window]
@@ -406,14 +373,13 @@ class IrpinAlertBot:
         if len(unique_sources) < CONFIG["MIN_CONFIRM_SOURCES"]:
             return
 
-        # Перевірка інтервалу на одну ціль
         tkey = sig["target_key"]
         cooldown_sec = CONFIG["TARGET_COOLDOWN_MIN"] * 60
         if now_mono - self.last_target_sent_ts.get(tkey, 0.0) < cooldown_sec:
             return
 
         now_kyiv = datetime.now(KYIV_TZ)
-        if self.state.current_level in ("clear",) and self.can_publish(now_kyiv):
+        if self.state.current_level == "clear" and self.can_publish(now_kyiv):
             msg_id = await self.send_channel(MESSAGES["target_movement"], detect_perf=detect_perf)
             if msg_id:
                 self.last_target_sent_ts[tkey] = now_mono
@@ -421,7 +387,6 @@ class IrpinAlertBot:
                 self.state.last_alert_message_id = msg_id
                 self.store.save()
 
-        # Ескалація за відстанню до Ірпеня (якщо тривога вже активна)
         dist = sig["distance_km"]
         if self.state.official_api_active and dist <= CONFIG["RED_DISTANCE_KM"] and self.state.current_level != "red":
             if self.can_publish(now_kyiv):
@@ -432,18 +397,16 @@ class IrpinAlertBot:
                     self.store.save()
 
     async def poll_official_loop(self) -> None:
-        assert self.alerts_client is not None and self.abk_client is not None
+        assert self.alerts_client is not None
         while True:
             detect_perf = time.perf_counter()
             now_kyiv = datetime.now(KYIV_TZ)
             in_sched = self.is_within_schedule(now_kyiv)
 
-            # Перехід у 17:00: якщо тривога активна — фіксуємо перехідний відбій
             if self.was_within_schedule and not in_sched and self.state.official_api_active:
                 self.state.carryover_pending_all_clear = True
                 self.store.save()
 
-            # Перехід у 07:00: якщо тривога вже триває — надсилаємо актуальний статус ОДИН РАЗ
             if not self.was_within_schedule and in_sched:
                 if self.state.official_api_active and not self.state.morning_status_sent and not self.state.paused:
                     text = MESSAGES["red_alert"] if self.state.current_level == "red" else MESSAGES["yellow_alert"]
@@ -456,17 +419,10 @@ class IrpinAlertBot:
             self.was_within_schedule = in_sched
 
             try:
-                is_active, regions, source = await self.alerts_client.fetch_active_alerts(CONFIG["KYIV_OBLAST_UID"])
+                is_active, _, _ = await self.alerts_client.fetch_active_alerts(CONFIG["KYIV_OBLAST_UID"])
                 self.primary_alerted_down = False
-                await self.abk_client.push_event({
-                    "kyiv_oblast_active": is_active,
-                    "bot_level": self.state.current_level,
-                    "last_message_iso": self.state.last_message_iso,
-                    "source": source,
-                })
 
                 if is_active and not self.state.official_api_active:
-                    # Нова офіційна тривога -> Жовтий рівень
                     self.state.official_api_active = True
                     self.state.current_level = "yellow"
                     self.state.morning_status_sent = in_sched
@@ -477,7 +433,6 @@ class IrpinAlertBot:
                     self.store.save()
 
                 elif not is_active and self.state.official_api_active:
-                    # Офіційний відбій -> Reply на останнє повідомлення тривоги
                     self.state.official_api_active = False
                     self.state.current_level = "clear"
                     self.state.morning_status_sent = False
@@ -520,6 +475,11 @@ class IrpinAlertBot:
                         self.state.manual_override = True
                         self.store.save()
                         await self.notify_admin("▶️ Роботу бота відновлено (ручний режим активний).")
+                    elif text == "/schedule":
+                        self.state.paused = False
+                        self.state.manual_override = False
+                        self.store.save()
+                        await self.notify_admin("🗓 Повернуто автоматичний графік роботи.")
                     elif text == "/latency":
                         avg = sum(self.latency_samples) / len(self.latency_samples) if self.latency_samples else 0.0
                         last = self.latency_samples[-1] if self.latency_samples else 0.0
@@ -534,11 +494,6 @@ class IrpinAlertBot:
                 session,
                 self.secrets.ALERTS_IN_UA_TOKEN,
                 self.secrets.UKRAINE_ALARM_TOKEN,
-            )
-            self.abk_client = ABKMonitorClient(
-                session,
-                CONFIG["ABK_MONITOR_URL"],
-                self.secrets.ABK_API_KEY,
             )
             if self.secrets.TELETHON_API_ID and self.secrets.TELETHON_SESSION:
                 await start_telethon_listener(
@@ -575,6 +530,36 @@ ENV PYTHONUNBUFFERED=1
 CMD ["python", "bot.py"]
 `;
 
+  const systemdService = `[Unit]
+Description=Irpin Alert Telegram Bot (24/7 Autonomous Worker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/irpin-alert-bot
+EnvironmentFile=/opt/irpin-alert-bot/.env
+ExecStart=/opt/irpin-alert-bot/.venv/bin/python /opt/irpin-alert-bot/bot.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+`;
+
+  const railwayJson = `{
+  "$schema": "https://railway.app/railway.schema.json",
+  "build": {
+    "builder": "DOCKERFILE"
+  },
+  "deploy": {
+    "restartPolicyType": "ALWAYS",
+    "restartPolicyMaxRetries": 100
+  }
+}
+`;
+
   const flyToml = `app = "irpin-alert-bot"
 primary_region = "waw"
 
@@ -596,7 +581,7 @@ on:
     branches: [ "main" ]
 
 # ВАЖЛИВО: не використовуйте schedule/cron у GitHub Actions (затримка >= 5 хв).
-# Бот деплоїться як постійний worker-сервіс (Fly.io / Railway / VPS).
+# Бот працює 24/7 на постійному сервері (Fly.io / Railway / VPS) без привʼязки до браузера.
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -608,7 +593,7 @@ jobs:
           FLY_API_TOKEN: \${{ secrets.FLY_API_TOKEN }}
 `;
 
-  const envExample = `# Усі секрети зберігаються лише у GitHub Secrets / змінних хостингу
+  const envExample = `# Усі секрети зберігаються лише у GitHub Secrets / змінних хостингу (не в коді)
 BOT_TOKEN=
 ALERTS_IN_UA_TOKEN=
 UKRAINE_ALARM_TOKEN=
@@ -619,21 +604,38 @@ ADMIN_TELEGRAM_ID=${config.adminTelegramId}
 CHANNEL_MODE=${config.channelMode}
 TEST_CHANNEL_ID=${config.testChannelId}
 PROD_CHANNEL_ID=${config.prodChannelId}
-ABK_MONITOR_URL=${config.abkMonitorUrl}
-ABK_API_KEY=
+`;
+
+  const readmeMd = `# Irpin Alert Bot (24/7 Autonomous Worker)
+
+Бот працює повністю автономно 24/7 на постійному сервері (Railway, Fly.io або VPS) і **не залежить від відкритої вкладки браузера чи входу в акаунт**.
+
+## Швидкий запуск на VPS (Ubuntu/Debian) з автоперезапуском:
+\`\`\`bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env && nano .env  # заповніть токени
+sudo cp irpin-alert-bot.service /etc/systemd/system/
+sudo systemctl enable --now irpin-alert-bot
+\`\`\`
+
+## Або деплой на Railway / Fly.io:
+1. Завантажте цей проєкт у приватний GitHub-репозиторій.
+2. Додайте змінні з \`.env.example\` у розділ Variables (Railway) або Secrets (Fly.io / GitHub).
+3. Сервіс працює як постійний worker (\`Dockerfile\` / \`fly.toml\` / \`railway.json\`) без холодних стартів і без cron.
 `;
 
   return [
     {
       path: 'bot.py',
       language: 'python',
-      description: 'Головний асинхронний процес бота (розклад, рівні тривог, 429 retry, /pause, /resume, /latency)',
+      description: 'Головний асинхронний процес бота (24/7, графік Europe/Kyiv, 429 retry, /pause, /resume, /latency)',
       content: botPy,
     },
     {
       path: 'config.py',
       language: 'python',
-      description: 'Центральна конфігурація CONFIG (джерела, пріоритети каналів, розклад Europe/Kyiv, відстані)',
+      description: 'Центральна конфігурація CONFIG (джерела, пріоритети каналів, розклад, відстані)',
       content: configPy,
     },
     {
@@ -661,22 +663,16 @@ ABK_API_KEY=
       content: stateStorePy,
     },
     {
-      path: 'abk_client.py',
-      language: 'python',
-      description: 'Інтеграція з картою ABK Monitor та панеллю адміністратора',
-      content: abkClientPy,
+      path: 'irpin-alert-bot.service',
+      language: 'ini',
+      description: 'Systemd сервіс для VPS з автоперезапуском 24/7 (Restart=always)',
+      content: systemdService,
     },
     {
-      path: 'requirements.txt',
-      language: 'text',
-      description: 'Залежності Python 3.12',
-      content: requirementsTxt,
-    },
-    {
-      path: 'Dockerfile',
-      language: 'dockerfile',
-      description: 'Контейнер для постійного 24/7 запуску на VPS / Railway / Fly.io',
-      content: dockerfile,
+      path: 'railway.json',
+      language: 'json',
+      description: 'Конфігурація постійного запуску на Railway',
+      content: railwayJson,
     },
     {
       path: 'fly.toml',
@@ -685,9 +681,21 @@ ABK_API_KEY=
       content: flyToml,
     },
     {
+      path: 'Dockerfile',
+      language: 'dockerfile',
+      description: 'Контейнер для постійного 24/7 запуску',
+      content: dockerfile,
+    },
+    {
+      path: 'requirements.txt',
+      language: 'text',
+      description: 'Залежності Python 3.12',
+      content: requirementsTxt,
+    },
+    {
       path: '.github/workflows/deploy.yml',
       language: 'yaml',
-      description: 'CI/CD автодеплой з GitHub при push у main',
+      description: 'CI/CD автодеплой з GitHub при push у main (без cron)',
       content: githubDeployYml,
     },
     {
@@ -695,6 +703,12 @@ ABK_API_KEY=
       language: 'text',
       description: 'Шаблон змінних середовища (токени не потрапляють у код)',
       content: envExample,
+    },
+    {
+      path: 'README.md',
+      language: 'markdown',
+      description: 'Інструкція запуску 24/7 на VPS, Railway або Fly.io',
+      content: readmeMd,
     },
   ];
 }
