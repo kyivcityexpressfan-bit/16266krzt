@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Save, Plus, Trash2, Check } from 'lucide-react';
-import { BotConfig, BotMessages, MonitoringChannel } from '../types/bot';
+import { Save, Check } from 'lucide-react';
+import { BotConfig, BotMessages } from '../types/bot';
 
 interface ConfigAndMessagesViewProps {
   config: BotConfig;
@@ -28,9 +28,6 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
   const [draftConfig, setDraftConfig] = useState<BotConfig>(config);
   const [draftMessages, setDraftMessages] = useState<BotMessages>(messages);
   const [savedNotice, setSavedNotice] = useState<'config' | 'messages' | null>(null);
-  const [newHandle, setNewHandle] = useState('');
-  const [newTitle, setNewTitle] = useState('');
-  const [newPriority, setNewPriority] = useState(6);
 
   useEffect(() => {
     setDraftConfig(config);
@@ -60,31 +57,6 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
       ? draftConfig.activeDays.filter((d) => d !== dayId)
       : [...draftConfig.activeDays, dayId].sort((a, b) => a - b);
     setDraftConfig({ ...draftConfig, activeDays: next });
-  };
-
-  const addChannel = () => {
-    if (!newHandle.trim()) return;
-    const handle = newHandle.trim().startsWith('@') ? newHandle.trim() : `@${newHandle.trim()}`;
-    const ch: MonitoringChannel = {
-      id: `ch_${Date.now()}`,
-      handle,
-      title: newTitle.trim() || handle,
-      priority: newPriority,
-      enabled: true,
-    };
-    setDraftConfig({
-      ...draftConfig,
-      monitoringChannels: [...draftConfig.monitoringChannels, ch],
-    });
-    setNewHandle('');
-    setNewTitle('');
-  };
-
-  const removeChannel = (id: string) => {
-    setDraftConfig({
-      ...draftConfig,
-      monitoringChannels: draftConfig.monitoringChannels.filter((c) => c.id !== id),
-    });
   };
 
   return (
@@ -180,7 +152,7 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
         </div>
       </form>
 
-      {/* Right: CONFIG rules & monitoring channels */}
+      {/* Right: Minimal CONFIG */}
       <form
         onSubmit={handleSaveConfig}
         className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-5"
@@ -191,7 +163,7 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
               Параметри CONFIG (config.py)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Джерела, графік Europe/Kyiv, відстані рівнів та пріоритети каналів
+              Основний чат (CHANNEL_ID) та розклад Europe/Kyiv
             </p>
           </div>
           <button
@@ -212,15 +184,37 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
           </button>
         </div>
 
-        {/* Polling & Schedule */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        {/* Fixed Source Info */}
+        <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-1">
+          <div className="text-xs font-medium text-slate-200">
+            Джерело тривог: <span className="font-mono text-sky-300">https://t.me/UkraineAlarmSignal</span>
+          </div>
+          <div className="text-xs text-slate-400">
+            Фільтр за замовчуванням: Бучанський район, Ірпінь, Буча, Гостомель. Тестовий канал і зайві джерела вимкнено.
+          </div>
+        </div>
+
+        {/* Main Chat ID & Timings */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Опитування API (с)</label>
+            <label className="block text-xs text-slate-400 mb-1">Основний чат (CHANNEL_ID)</label>
+            <input
+              type="text"
+              value={draftConfig.channelId}
+              onChange={(e) =>
+                setDraftConfig({ ...draftConfig, channelId: e.target.value })
+              }
+              placeholder="-100..."
+              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Опитування (с)</label>
             <input
               type="number"
               step="0.5"
               min="1"
-              max="5"
+              max="10"
               value={draftConfig.pollIntervalSec}
               onChange={(e) =>
                 setDraftConfig({ ...draftConfig, pollIntervalSec: Number(e.target.value) })
@@ -228,6 +222,26 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
               className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
             />
           </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Алерт простою (с)</label>
+            <input
+              type="number"
+              min="10"
+              max="120"
+              value={draftConfig.sourceTimeoutAlertSec}
+              onChange={(e) =>
+                setDraftConfig({
+                  ...draftConfig,
+                  sourceTimeoutAlertSec: Number(e.target.value),
+                })
+              }
+              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
+            />
+          </div>
+        </div>
+
+        {/* Schedule */}
+        <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="block text-xs text-slate-400 mb-1">Старт (Europe/Kyiv)</label>
             <input
@@ -254,7 +268,7 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
 
         {/* Active weekdays */}
         <div>
-          <label className="block text-xs text-slate-400 mb-1.5">Дні роботи каналу</label>
+          <label className="block text-xs text-slate-400 mb-1.5">Дні роботи чату</label>
           <div className="flex flex-wrap gap-1.5">
             {WEEKDAYS.map((day) => {
               const active = draftConfig.activeDays.includes(day.id);
@@ -273,181 +287,6 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
                 </button>
               );
             })}
-          </div>
-        </div>
-
-        {/* Thresholds */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Мін. джерел</label>
-            <input
-              type="number"
-              min="2"
-              max="5"
-              value={draftConfig.minConfirmSources}
-              onChange={(e) =>
-                setDraftConfig({ ...draftConfig, minConfirmSources: Number(e.target.value) })
-              }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Пауза цілі (хв)</label>
-            <input
-              type="number"
-              min="1"
-              max="30"
-              value={draftConfig.targetCooldownMin}
-              onChange={(e) =>
-                setDraftConfig({ ...draftConfig, targetCooldownMin: Number(e.target.value) })
-              }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Жовтий (км)</label>
-            <input
-              type="number"
-              min="10"
-              max="200"
-              value={draftConfig.yellowDistanceKm}
-              onChange={(e) =>
-                setDraftConfig({ ...draftConfig, yellowDistanceKm: Number(e.target.value) })
-              }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Червоний (км)</label>
-            <input
-              type="number"
-              min="5"
-              max="100"
-              value={draftConfig.redDistanceKm}
-              onChange={(e) =>
-                setDraftConfig({ ...draftConfig, redDistanceKm: Number(e.target.value) })
-              }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
-          </div>
-        </div>
-
-        {/* Channel Mode & Primary Source */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Режим каналу</label>
-            <select
-              value={draftConfig.channelMode}
-              onChange={(e) =>
-                setDraftConfig({
-                  ...draftConfig,
-                  channelMode: e.target.value as 'test' | 'production',
-                })
-              }
-              className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            >
-              <option value="test">Тестовий канал</option>
-              <option value="production">Бойовий канал</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Основне джерело</label>
-            <select
-              value={draftConfig.primarySource}
-              onChange={(e) =>
-                setDraftConfig({
-                  ...draftConfig,
-                  primarySource: e.target.value as BotConfig['primarySource'],
-                })
-              }
-              className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            >
-              <option value="etryvoga">ТГК єТривога (Бучанський р-н)</option>
-              <option value="alerts.in.ua">alerts.in.ua</option>
-              <option value="ukrainealarm.com">ukrainealarm.com</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Алерт простою (с)</label>
-            <input
-              type="number"
-              min="10"
-              max="120"
-              value={draftConfig.sourceTimeoutAlertSec}
-              onChange={(e) =>
-                setDraftConfig({
-                  ...draftConfig,
-                  sourceTimeoutAlertSec: Number(e.target.value),
-                })
-              }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
-          </div>
-        </div>
-
-        {/* Monitoring Channels Table */}
-        <div className="pt-2 border-t border-slate-800 space-y-2.5">
-          <div className="text-xs font-medium text-slate-300">
-            Джерела Telethon (окремий акаунт-читач) та пріоритет
-          </div>
-          <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg overflow-hidden">
-            {draftConfig.monitoringChannels.map((ch) => (
-              <div
-                key={ch.id}
-                className="flex items-center justify-between gap-3 px-3 py-2 bg-slate-950/70 text-xs"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="font-mono text-slate-200">{ch.handle}</span>
-                  <span className="text-slate-400 truncate">{ch.title}</span>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <span className="font-mono tabular-nums text-slate-300">
-                    Пріор. {ch.priority}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => removeChannel(ch.id)}
-                    aria-label={`Видалити ${ch.handle}`}
-                    className="text-slate-500 hover:text-rose-400 transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={newHandle}
-              onChange={(e) => setNewHandle(e.target.value)}
-              placeholder="@channel"
-              className="w-32 px-2.5 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
-            <input
-              type="text"
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="Назва джерела"
-              className="flex-1 min-w-[120px] px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
-            <input
-              type="number"
-              min={1}
-              max={10}
-              value={newPriority}
-              onChange={(e) => setNewPriority(Number(e.target.value))}
-              className="w-16 px-2 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
-            <button
-              type="button"
-              onClick={addChannel}
-              className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg border border-slate-700 inline-flex items-center gap-1 whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Додати
-            </button>
           </div>
         </div>
       </form>

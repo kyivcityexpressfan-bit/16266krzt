@@ -5,7 +5,7 @@ import { AdminMessage, TelegramPost } from '../types/bot';
 interface TelegramFeedPanelProps {
   posts: TelegramPost[];
   adminMessages: AdminMessage[];
-  channelMode: 'test' | 'production';
+  channelId: string;
   paused: boolean;
   onRunAdminCommand: (command: string) => Promise<void>;
   onManualSend: (
@@ -17,7 +17,7 @@ interface TelegramFeedPanelProps {
 export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
   posts,
   adminMessages,
-  channelMode,
+  channelId,
   paused,
   onRunAdminCommand,
   onManualSend,
@@ -70,8 +70,8 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
           <h2 className="text-sm font-semibold text-slate-100">
             Меню бота і стрічка Telegram
           </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            {channelMode === 'production' ? 'Бойовий канал' : 'Тестовий канал'} · Без привʼязки до Admin ID
+          <p className="text-xs text-slate-400 mt-0.5 font-mono tabular-nums">
+            Основний чат: {channelId}
           </p>
         </div>
 
@@ -96,7 +96,7 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Канал ({posts.length})
+            Чат ({posts.length})
           </button>
           <button
             type="button"
@@ -107,7 +107,7 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Чат ({adminMessages.length})
+            Діалог ({adminMessages.length})
           </button>
         </div>
       </div>
@@ -116,8 +116,8 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
         <div className="p-4 space-y-4 flex-1 flex flex-col justify-between">
           <div className="space-y-3">
             <div className="text-xs text-slate-400">
-              У Telegram просто напишіть боту <span className="font-mono text-slate-200">/start</span> або{' '}
-              <span className="font-mono text-slate-200">/menu</span> (ADMIN_TELEGRAM_ID не потрібен):
+              У Telegram напишіть боту <span className="font-mono text-slate-200">/start</span> або{' '}
+              <span className="font-mono text-slate-200">/menu</span>:
             </div>
 
             <div className="bg-[#0b101b] border border-slate-800 rounded-xl p-3.5 space-y-2">
@@ -168,25 +168,23 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
                 <button
                   type="button"
                   disabled={sending}
-                  onClick={() => onRunAdminCommand('cmd:toggle_channel')}
-                  className="px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 rounded-lg transition-colors whitespace-nowrap truncate"
+                  onClick={() => onRunAdminCommand('cmd:schedule')}
+                  className="px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
                 >
-                  {channelMode === 'production'
-                    ? '📢 Бойовий (змінити)'
-                    : '🧪 Тестовий (змінити)'}
+                  🗓 Графік 07–17
                 </button>
               </div>
             </div>
 
             <form onSubmit={handleSendCustomText} className="space-y-2 pt-1">
               <label className="block text-xs font-medium text-slate-300">
-                ✍️ Надіслати свій текст у канал (у Telegram: <span className="font-mono">/say текст</span>)
+                ✍️ Надіслати свій текст у чат (у Telegram: <span className="font-mono">/say текст</span>)
               </label>
               <textarea
                 rows={2}
                 value={customText}
                 onChange={(e) => setCustomText(e.target.value)}
-                placeholder="Напишіть повідомлення для каналу..."
+                placeholder="Напишіть повідомлення для основного чату..."
                 className="w-full px-3 py-2 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-slate-500"
               />
               <div className="flex justify-end">
@@ -196,7 +194,7 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
                   className="px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-white text-slate-950 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  Надіслати в канал
+                  Надіслати в чат
                 </button>
               </div>
             </form>
@@ -204,7 +202,7 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
 
           {posts[0] && (
             <div className="pt-3 border-t border-slate-800 text-xs text-slate-400">
-              Останній пост (#{posts[0].id} · {posts[0].kyivTimeStr}):{' '}
+              Останнє повідомлення (#{posts[0].id} · {posts[0].kyivTimeStr}):{' '}
               <span className="text-slate-200">{posts[0].text.slice(0, 85)}...</span>
             </div>
           )}
@@ -215,7 +213,7 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
         <div className="flex-1 overflow-y-auto max-h-[450px] divide-y divide-slate-800/70">
           {posts.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-400">
-              Повідомлень у каналі ще немає. Скористайтеся меню або симулятором.
+              Повідомлень у чаті ще немає. Скористайтеся меню або симулятором.
             </div>
           ) : (
             posts.map((post) => {
@@ -231,7 +229,7 @@ export const TelegramFeedPanel: React.FC<TelegramFeedPanelProps> = ({
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">#{post.id}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{post.channelMode === 'production' ? 'Бойовий' : 'Тест'}</span>
+                      <span className="font-mono tabular-nums">{post.channelId}</span>
                     </div>
                     <div className="font-mono tabular-nums text-slate-400">
                       {post.kyivTimeStr} Kyiv · {post.latencyMs} мс

@@ -69,11 +69,13 @@ export const PythonCodebaseView: React.FC<PythonCodebaseViewProps> = ({
         <div className="space-y-1.5 max-w-3xl">
           <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
             <Server className="w-4 h-4 text-emerald-400" />
-            Автономна робота 24/7 — працює навіть коли ви виходите з акаунту
+            Автономна робота 24/7 — готові файли у корені репозиторію
           </h2>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Завантажте архів і розгорніть на постійному сервері (Railway, Fly.io або VPS із{' '}
-            <span className="font-mono text-slate-300">irpin-alert-bot.service</span>). Після запуску бот тримає постійне зʼєднання і працює цілодобово без відкритого браузера, без вашого входу в Google AI Studio та без затримок GitHub Actions cron.
+            Усі файли (<span className="font-mono text-slate-300">bot.py</span>,{' '}
+            <span className="font-mono text-slate-300">alerts_client.py</span>,{' '}
+            <span className="font-mono text-slate-300">railway.json</span>,{' '}
+            <span className="font-mono text-slate-300">Dockerfile.bot</span>) уже лежать у корені для пушу в GitHub і автодеплою на Railway. У Railway потрібні лише дві змінні: <span className="font-mono text-slate-300">BOT_TOKEN</span> і <span className="font-mono text-slate-300">CHANNEL_ID</span> (джерело <span className="font-mono text-slate-300">t.me/UkraineAlarmSignal</span>).
           </p>
         </div>
 

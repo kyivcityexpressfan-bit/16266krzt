@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-state_store.py — Атомарне збереження стану на диск без запитів у гарячому циклі.
+state_store.py — Атомарне збереження стану на диск.
 """
 import json
 import os
@@ -10,14 +10,13 @@ from typing import Optional, List
 @dataclass
 class BotState:
     current_level: str = "clear"  # clear | target_movement | yellow | red
-    official_api_active: bool = False
+    alert_active: bool = False
     last_alert_message_id: Optional[int] = None
     carryover_pending_all_clear: bool = False
     morning_status_sent: bool = False
     paused: bool = False
     manual_override: bool = False
-    channel_mode: str = ""
-    last_etryvoga_post_id: int = 0
+    last_post_id: int = 0
     admin_chat_ids: List[int] = field(default_factory=list)
     last_message_iso: Optional[str] = None
 

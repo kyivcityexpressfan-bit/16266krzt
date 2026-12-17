@@ -1,31 +1,12 @@
 export type AlertLevel = 'clear' | 'target_movement' | 'yellow' | 'red';
 
-export interface MonitoringChannel {
-  id: string;
-  handle: string;
-  title: string;
-  priority: number;
-  enabled: boolean;
-}
-
 export interface BotConfig {
   pollIntervalSec: number;
-  primarySource: 'etryvoga' | 'alerts.in.ua' | 'ukrainealarm.com';
-  backupSource: 'alerts.in.ua' | 'ukrainealarm.com' | 'etryvoga';
-  targetLocationLabel: string;
   sourceTimeoutAlertSec: number;
   scheduleStart: string; // HH:MM Europe/Kyiv
   scheduleEnd: string;   // HH:MM Europe/Kyiv
   activeDays: number[];  // 1=Mon ... 7=Sun
-  minConfirmSources: number;
-  confirmWindowSec: number;
-  targetCooldownMin: number;
-  yellowDistanceKm: number;
-  redDistanceKm: number;
-  channelMode: 'test' | 'production';
-  testChannelId: string;
-  prodChannelId: string;
-  monitoringChannels: MonitoringChannel[];
+  channelId: string;
 }
 
 export interface BotMessages {
@@ -37,7 +18,6 @@ export interface BotMessages {
 
 export interface TelegramPost {
   id: number;
-  channelMode: 'test' | 'production';
   channelId: string;
   level: AlertLevel;
   text: string;
@@ -66,10 +46,8 @@ export interface LatencySample {
 
 export interface SourceHealth {
   name: string;
-  role: 'primary' | 'backup' | 'telethon';
-  status: 'online' | 'degraded' | 'offline';
+  status: 'online' | 'offline';
   lastSuccessIso: string;
-  downSinceIso: string | null;
   downSeconds: number;
   adminAlerted: boolean;
 }
@@ -97,11 +75,7 @@ export interface BotRuntimeState {
   opsecBlockedCount: number;
   rateLimitWaitUntilIso: string | null;
   rateLimitRetryAfterSec: number;
-  sources: {
-    primary: SourceHealth;
-    backup: SourceHealth;
-    telethon: SourceHealth;
-  };
+  source: SourceHealth;
   channelPosts: TelegramPost[];
   adminMessages: AdminMessage[];
   latencyHistory: LatencySample[];

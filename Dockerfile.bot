@@ -4,7 +4,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY bot.py config.py messages.py alerts_client.py telethon_listener.py state_store.py ./
+COPY bot.py config.py messages.py alerts_client.py state_store.py ./
 RUN mkdir -p /app/data
 
 ENV PYTHONUNBUFFERED=1
