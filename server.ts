@@ -22,6 +22,19 @@ const STATE_FILE = path.join(STATE_DIR, 'bot_state.json');
 const ENV_BOT_TOKEN = process.env.BOT_TOKEN || '';
 const ENV_CHANNEL_ID = process.env.CHANNEL_ID || '';
 const HAS_LIVE_ENV = Boolean(ENV_BOT_TOKEN);
+const DEFAULT_CHANNEL_LINK = 'https://t.me/air_aleart_12school';
+
+function normalizeChannelId(raw: string): string {
+  let val = (raw || '').trim();
+  if (!val || /^-?\d+$/.test(val)) {
+    val = DEFAULT_CHANNEL_LINK;
+  }
+  const match = val.match(/^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/([A-Za-z0-9_]+)(?:[/?].*)?$/);
+  if (match) return `@${match[1]}`;
+  if (val.startsWith('@')) return val;
+  if (/^[A-Za-z0-9_]{4,}$/.test(val)) return `@${val}`;
+  return val;
+}
 
 const ETRYVOGA_URL = 'https://t.me/s/UkraineAlarmSignal';
 const BUCHA_KEYWORDS = [
@@ -39,7 +52,7 @@ const DEFAULT_CONFIG: BotConfig = {
   scheduleStart: '07:00',
   scheduleEnd: '17:00',
   activeDays: [1, 2, 3, 4, 5],
-  channelId: ENV_CHANNEL_ID || '-1002188880002',
+  channelId: normalizeChannelId(ENV_CHANNEL_ID || DEFAULT_CHANNEL_LINK),
 };
 
 const DEFAULT_MESSAGES: BotMessages = {
@@ -300,7 +313,7 @@ async function publishChannelPost(
 ): Promise<number | null> {
   const nowIso = new Date().toISOString();
   const eff = getEffectiveClock(botState);
-  const channelId = ENV_CHANNEL_ID || botState.config.channelId;
+  const channelId = normalizeChannelId(ENV_CHANNEL_ID || botState.config.channelId);
 
   let msgId: number | null = null;
   if (HAS_LIVE_ENV && channelId) {
@@ -796,6 +809,9 @@ async function startServer() {
     botState.config = {
       ...botState.config,
       ...incoming,
+      channelId: incoming.channelId
+        ? normalizeChannelId(incoming.channelId)
+        : botState.config.channelId,
       activeDays: incoming.activeDays ?? botState.config.activeDays,
     };
     addAudit('logic', 'Оновлено конфігурацію CONFIG.');

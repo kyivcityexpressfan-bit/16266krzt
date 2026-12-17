@@ -197,14 +197,14 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
         {/* Main Chat ID & Timings */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Основний чат (CHANNEL_ID)</label>
+            <label className="block text-xs text-slate-400 mb-1">Канал (посилання або @username)</label>
             <input
               type="text"
               value={draftConfig.channelId}
               onChange={(e) =>
                 setDraftConfig({ ...draftConfig, channelId: e.target.value })
               }
-              placeholder="-100..."
+              placeholder="https://t.me/air_aleart_12school"
               className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
             />
           </div>

@@ -32,6 +32,7 @@ class IrpinAlertBot:
         self.was_within_schedule = self.is_within_schedule(datetime.now(KYIV_TZ))
         self.alerted_down = False
         self.awaiting_custom_text_chats: set[int] = set()
+        self.last_tg_error: str = ""
 
     def is_within_schedule(self, now: datetime) -> bool:
         if now.isoweekday() not in CONFIG["ACTIVE_WEEKDAYS"]:
@@ -90,7 +91,7 @@ class IrpinAlertBot:
             f"🎛 Меню бота (Ірпінь · Бучанський район)\n"
             f"• Джерело: t.me/UkraineAlarmSignal\n"
             f"• Рівень: {self.state.current_level.upper()}\n"
-            f"• Основний чат: {self.secrets.CHANNEL_ID or 'не задано'}\n"
+            f"• Основний канал: {self.secrets.CHANNEL_ID}\n"
             f"• Режим роботи: {work}\n"
             f"• Останнє повідомлення: {self.state.last_message_iso or 'ще не було'}"
         )
@@ -106,7 +107,14 @@ class IrpinAlertBot:
                     await asyncio.sleep(float(retry_after))
                     continue
                 if resp.status >= 400:
+                    try:
+                        err_data = await resp.json()
+                        self.last_tg_error = err_data.get("description", f"HTTP {resp.status}")
+                    except Exception:
+                        self.last_tg_error = f"HTTP {resp.status}"
+                    print(f"[TG ERROR] {method}: {self.last_tg_error}", flush=True)
                     return None
+                self.last_tg_error = ""
                 return await resp.json()
 
     async def send_channel(self, text: str, reply_to: int | None = None, detect_perf: float | None = None) -> int | None:
@@ -120,13 +128,13 @@ class IrpinAlertBot:
         if reply_to:
             payload["reply_to_message_id"] = reply_to
         res = await self.tg_request("sendMessage", payload)
-        if detect_perf is not None:
-            latency_ms = (time.perf_counter() - detect_perf) * 1000.0
-            self.latency_samples.append(latency_ms)
-            self.latency_samples = self.latency_samples[-50:]
-        self.state.last_message_iso = datetime.now(KYIV_TZ).isoformat()
-        self.store.save()
         if res and res.get("ok"):
+            if detect_perf is not None:
+                latency_ms = (time.perf_counter() - detect_perf) * 1000.0
+                self.latency_samples.append(latency_ms)
+                self.latency_samples = self.latency_samples[-50:]
+            self.state.last_message_iso = datetime.now(KYIV_TZ).isoformat()
+            self.store.save()
             return res["result"]["message_id"]
         return None
 
@@ -173,7 +181,8 @@ class IrpinAlertBot:
                 self.state.carryover_pending_all_clear = False
                 self.store.save()
                 return f"🟢 Надіслано «Відбій» (#{msg_id})"
-        return "❌ Не вдалося надіслати (перевірте CHANNEL_ID та права бота в чаті)."
+        err_hint = f" ({self.last_tg_error})" if self.last_tg_error else ""
+        return f"❌ Не вдалося надіслати в {self.secrets.CHANNEL_ID}{err_hint}. Переконайтеся, що бот доданий адміністратором каналу з правом публікації."
 
     async def poll_loop(self) -> None:
         assert self.alerts_client is not None
@@ -337,14 +346,22 @@ class IrpinAlertBot:
                             await self.reply_chat(chat_id, "🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.")
                         else:
                             msg_id = await self.send_channel(custom, detect_perf=time.perf_counter())
-                            await self.reply_chat(chat_id, f"📨 Надіслано в чат (#{msg_id})", reply_markup=self.build_menu())
+                            if msg_id:
+                                await self.reply_chat(chat_id, f"📨 Надіслано в чат (#{msg_id})", reply_markup=self.build_menu())
+                            else:
+                                err_hint = f" ({self.last_tg_error})" if self.last_tg_error else ""
+                                await self.reply_chat(chat_id, f"❌ Не вдалося надіслати в {self.secrets.CHANNEL_ID}{err_hint}.", reply_markup=self.build_menu())
                     elif chat_id in self.awaiting_custom_text_chats and not text.startswith("/"):
                         self.awaiting_custom_text_chats.discard(chat_id)
                         if not sanitize_opsec(text):
                             await self.reply_chat(chat_id, "🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.", reply_markup=self.build_menu())
                         else:
                             msg_id = await self.send_channel(text, detect_perf=time.perf_counter())
-                            await self.reply_chat(chat_id, f"📨 Надіслано в чат (#{msg_id})", reply_markup=self.build_menu())
+                            if msg_id:
+                                await self.reply_chat(chat_id, f"📨 Надіслано в чат (#{msg_id})", reply_markup=self.build_menu())
+                            else:
+                                err_hint = f" ({self.last_tg_error})" if self.last_tg_error else ""
+                                await self.reply_chat(chat_id, f"❌ Не вдалося надіслати в {self.secrets.CHANNEL_ID}{err_hint}.", reply_markup=self.build_menu())
                     elif text == "/pause":
                         await self.reply_chat(chat_id, await self.handle_action(chat_id, "cmd:pause"), reply_markup=self.build_menu())
                     elif text == "/resume":
