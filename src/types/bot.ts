@@ -55,6 +55,7 @@ export interface AdminMessage {
   timestampIso: string;
   kyivTimeStr: string;
   authorized: boolean;
+  hasInlineMenu?: boolean;
 }
 
 export interface LatencySample {
@@ -83,8 +84,8 @@ export interface BotRuntimeState {
   paused: boolean;
   manualOverrideActive: boolean;
   autonomousMode: 'live_env' | 'simulation';
-  simulatedKyivTime: string | null; // null = live Europe/Kyiv clock, or "HH:MM"
-  simulatedKyivWeekday: number; // 1-7
+  simulatedKyivTime: string | null;
+  simulatedKyivWeekday: number;
   effectiveKyivTime: string;
   effectiveKyivWeekday: number;
   withinSchedule: boolean;

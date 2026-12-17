@@ -119,6 +119,7 @@ class BotState:
     morning_status_sent: bool = False
     paused: bool = False
     manual_override: bool = False
+    channel_mode: str = ""
     last_message_iso: Optional[str] = None
 
 class StateStore:
@@ -273,6 +274,7 @@ async def start_telethon_listener(
 """
 bot.py — Автономний 24/7 асинхронний бот тривог для м. Ірпінь.
 Працює на постійному сервері (VPS / Fly.io / Railway) незалежно від браузера чи акаунту.
+Має інтерактивне меню адміна (/menu) для ручної відправки повідомлень у канал.
 """
 import asyncio
 import time
@@ -284,7 +286,7 @@ from config import CONFIG, Secrets
 from messages import MESSAGES
 from state_store import StateStore
 from alerts_client import AlertsClient
-from telethon_listener import start_telethon_listener
+from telethon_listener import start_telethon_listener, sanitize_opsec
 
 KYIV_TZ = ZoneInfo(CONFIG["TIMEZONE"])
 
@@ -300,9 +302,13 @@ class IrpinAlertBot:
         self.latency_samples: list[float] = []
         self.was_within_schedule = self.is_within_schedule(datetime.now(KYIV_TZ))
         self.primary_alerted_down = False
+        self.awaiting_custom_text = False
+
+    def active_channel_mode(self) -> str:
+        return self.state.channel_mode or CONFIG["CHANNEL_MODE"]
 
     def target_channel_id(self) -> str:
-        if CONFIG["CHANNEL_MODE"] == "production":
+        if self.active_channel_mode() == "production":
             return CONFIG["PROD_CHANNEL_ID"]
         return CONFIG["TEST_CHANNEL_ID"]
 
@@ -320,6 +326,51 @@ class IrpinAlertBot:
         if is_all_clear and self.state.carryover_pending_all_clear:
             return True
         return self.is_within_schedule(now)
+
+    def build_admin_menu(self) -> dict:
+        mode_label = "📢 Бойовий канал" if self.active_channel_mode() == "production" else "🧪 Тестовий канал"
+        pause_btn = (
+            {"text": "▶️ Відновити", "callback_data": "cmd:resume"}
+            if self.state.paused
+            else {"text": "⏸ Пауза", "callback_data": "cmd:pause"}
+        )
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "✈️ Рух цілі", "callback_data": "send:target_movement"},
+                    {"text": "🟡 Жовтий рівень", "callback_data": "send:yellow"},
+                ],
+                [
+                    {"text": "🔴 Червоний рівень", "callback_data": "send:red"},
+                    {"text": "🟢 Відбій (reply)", "callback_data": "send:all_clear"},
+                ],
+                [
+                    {"text": "✍️ Написати свій текст у канал", "callback_data": "cmd:custom_text"},
+                ],
+                [
+                    pause_btn,
+                    {"text": "🗓 Графік 07–17", "callback_data": "cmd:schedule"},
+                ],
+                [
+                    {"text": "📊 Статус", "callback_data": "cmd:status"},
+                    {"text": "⏱ Затримка", "callback_data": "cmd:latency"},
+                ],
+                [
+                    {"text": f"Канал: {mode_label} (змінити)", "callback_data": "cmd:toggle_channel"},
+                ],
+            ]
+        }
+
+    def format_status_text(self) -> str:
+        mode = "Бойовий" if self.active_channel_mode() == "production" else "Тестовий"
+        work = "На паузі" if self.state.paused else ("Ручний режим" if self.state.manual_override else "За графіком")
+        return (
+            f"🎛 Меню керування ботом (Ірпінь)\\n"
+            f"• Поточний рівень: {self.state.current_level.upper()}\\n"
+            f"• Канал: {mode} ({self.target_channel_id()})\\n"
+            f"• Режим роботи: {work}\\n"
+            f"• Останнє повідомлення: {self.state.last_message_iso or 'ще не було'}"
+        )
 
     async def tg_request(self, method: str, payload: dict) -> dict | None:
         assert self.session is not None
@@ -354,13 +405,58 @@ class IrpinAlertBot:
             return res["result"]["message_id"]
         return None
 
-    async def notify_admin(self, text: str) -> None:
+    async def notify_admin(self, text: str, reply_markup: dict | None = None) -> None:
         if not CONFIG["ADMIN_TELEGRAM_ID"]:
             return
-        await self.tg_request("sendMessage", {
+        payload: dict = {
             "chat_id": CONFIG["ADMIN_TELEGRAM_ID"],
             "text": text,
-        })
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        await self.tg_request("sendMessage", payload)
+
+    async def send_menu(self) -> None:
+        await self.notify_admin(self.format_status_text(), reply_markup=self.build_admin_menu())
+
+    async def manual_send_preset(self, kind: str) -> str:
+        detect_perf = time.perf_counter()
+        if kind == "target_movement":
+            msg_id = await self.send_channel(MESSAGES["target_movement"], detect_perf=detect_perf)
+            if msg_id:
+                self.state.current_level = "target_movement"
+                self.state.last_alert_message_id = msg_id
+                self.store.save()
+                return f"✅ Надіслано «Рух цілі» (#{msg_id})"
+        elif kind == "yellow":
+            msg_id = await self.send_channel(MESSAGES["yellow_alert"], detect_perf=detect_perf)
+            if msg_id:
+                self.state.official_api_active = True
+                self.state.current_level = "yellow"
+                self.state.last_alert_message_id = msg_id
+                self.store.save()
+                return f"🟡 Надіслано «Жовтий рівень» (#{msg_id})"
+        elif kind == "red":
+            msg_id = await self.send_channel(MESSAGES["red_alert"], detect_perf=detect_perf)
+            if msg_id:
+                self.state.official_api_active = True
+                self.state.current_level = "red"
+                self.state.last_alert_message_id = msg_id
+                self.store.save()
+                return f"🔴 Надіслано «Червоний рівень» (#{msg_id})"
+        elif kind == "all_clear":
+            msg_id = await self.send_channel(
+                MESSAGES["all_clear"],
+                reply_to=self.state.last_alert_message_id,
+                detect_perf=detect_perf,
+            )
+            if msg_id:
+                self.state.official_api_active = False
+                self.state.current_level = "clear"
+                self.state.carryover_pending_all_clear = False
+                self.store.save()
+                return f"🟢 Надіслано «Відбій» (#{msg_id})"
+        return "❌ Не вдалося надіслати в канал (перевірте права бота та CHAT_ID)."
 
     async def on_early_signal(self, sig: dict) -> None:
         detect_perf = sig.get("detect_perf", time.perf_counter())
@@ -454,36 +550,109 @@ class IrpinAlertBot:
 
             await asyncio.sleep(CONFIG["POLL_INTERVAL_SEC"])
 
+    async def handle_admin_action(self, action: str) -> str:
+        if action.startswith("send:"):
+            return await self.manual_send_preset(action.split(":", 1)[1])
+        if action == "cmd:pause":
+            self.state.paused = True
+            self.store.save()
+            return "⏸ Бота призупинено (/pause)."
+        if action == "cmd:resume":
+            self.state.paused = False
+            self.state.manual_override = True
+            self.store.save()
+            return "▶️ Роботу бота відновлено (ручний режим активний)."
+        if action == "cmd:schedule":
+            self.state.paused = False
+            self.state.manual_override = False
+            self.store.save()
+            return "🗓 Повернуто автоматичний графік роботи."
+        if action == "cmd:latency":
+            avg = sum(self.latency_samples) / len(self.latency_samples) if self.latency_samples else 0.0
+            last = self.latency_samples[-1] if self.latency_samples else 0.0
+            return f"⏱ Затримка: остання {last:.1f} мс | середня {avg:.1f} мс"
+        if action == "cmd:status":
+            return self.format_status_text()
+        if action == "cmd:toggle_channel":
+            nxt = "test" if self.active_channel_mode() == "production" else "production"
+            self.state.channel_mode = nxt
+            self.store.save()
+            return f"🔁 Перемкнуто на {'бойовий' if nxt == 'production' else 'тестовий'} канал."
+        if action == "cmd:custom_text":
+            self.awaiting_custom_text = True
+            return "✍️ Надішліть наступним повідомленням текст, який потрібно опублікувати в канал (або /cancel для скасування)."
+        return ""
+
     async def admin_commands_loop(self) -> None:
+        await self.tg_request("setMyCommands", {
+            "commands": [
+                {"command": "menu", "description": "Відкрити меню керування і ручної відправки"},
+                {"command": "say", "description": "Надіслати свій текст у канал (/say текст)"},
+                {"command": "pause", "description": "Призупинити публікації"},
+                {"command": "resume", "description": "Увімкнути ручний режим"},
+                {"command": "schedule", "description": "Повернути графік 07:00-17:00"},
+                {"command": "latency", "description": "Замір затримки"},
+                {"command": "status", "description": "Поточний стан бота"},
+            ]
+        })
         offset = 0
         while True:
             res = await self.tg_request("getUpdates", {"offset": offset, "timeout": 25})
             if res and res.get("ok"):
                 for upd in res.get("result", []):
                     offset = upd["update_id"] + 1
+
+                    # Обробка натискань кнопок меню
+                    cb = upd.get("callback_query")
+                    if cb:
+                        from_id = cb.get("from", {}).get("id")
+                        if from_id != CONFIG["ADMIN_TELEGRAM_ID"]:
+                            continue
+                        data = cb.get("data", "")
+                        await self.tg_request("answerCallbackQuery", {"callback_query_id": cb["id"]})
+                        reply = await self.handle_admin_action(data)
+                        if reply:
+                            await self.notify_admin(reply, reply_markup=self.build_admin_menu())
+                        continue
+
                     msg = upd.get("message") or {}
                     from_id = msg.get("from", {}).get("id")
                     text = (msg.get("text") or "").strip()
-                    if from_id != CONFIG["ADMIN_TELEGRAM_ID"]:
+                    if from_id != CONFIG["ADMIN_TELEGRAM_ID"] or not text:
                         continue
-                    if text == "/pause":
-                        self.state.paused = True
-                        self.store.save()
-                        await self.notify_admin("⏸ Бот призупинено (/pause).")
+
+                    if text in ("/start", "/menu"):
+                        self.awaiting_custom_text = False
+                        await self.send_menu()
+                    elif text == "/cancel":
+                        self.awaiting_custom_text = False
+                        await self.notify_admin("Скасовано.", reply_markup=self.build_admin_menu())
+                    elif text.startswith("/say "):
+                        custom = text[5:].strip()
+                        ok, _ = sanitize_opsec(custom)
+                        if not ok:
+                            await self.notify_admin("🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.")
+                        else:
+                            msg_id = await self.send_channel(custom, detect_perf=time.perf_counter())
+                            await self.notify_admin(f"📨 Надіслано в канал (#{msg_id})", reply_markup=self.build_admin_menu())
+                    elif self.awaiting_custom_text and not text.startswith("/"):
+                        self.awaiting_custom_text = False
+                        ok, _ = sanitize_opsec(text)
+                        if not ok:
+                            await self.notify_admin("🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.", reply_markup=self.build_admin_menu())
+                        else:
+                            msg_id = await self.send_channel(text, detect_perf=time.perf_counter())
+                            await self.notify_admin(f"📨 Надіслано в канал (#{msg_id})", reply_markup=self.build_admin_menu())
+                    elif text == "/pause":
+                        await self.notify_admin(await self.handle_admin_action("cmd:pause"), reply_markup=self.build_admin_menu())
                     elif text == "/resume":
-                        self.state.paused = False
-                        self.state.manual_override = True
-                        self.store.save()
-                        await self.notify_admin("▶️ Роботу бота відновлено (ручний режим активний).")
+                        await self.notify_admin(await self.handle_admin_action("cmd:resume"), reply_markup=self.build_admin_menu())
                     elif text == "/schedule":
-                        self.state.paused = False
-                        self.state.manual_override = False
-                        self.store.save()
-                        await self.notify_admin("🗓 Повернуто автоматичний графік роботи.")
+                        await self.notify_admin(await self.handle_admin_action("cmd:schedule"), reply_markup=self.build_admin_menu())
                     elif text == "/latency":
-                        avg = sum(self.latency_samples) / len(self.latency_samples) if self.latency_samples else 0.0
-                        last = self.latency_samples[-1] if self.latency_samples else 0.0
-                        await self.notify_admin(f"⏱ Затримка: остання {last:.1f} мс | середня {avg:.1f} мс")
+                        await self.notify_admin(await self.handle_admin_action("cmd:latency"), reply_markup=self.build_admin_menu())
+                    elif text == "/status":
+                        await self.send_menu()
             await asyncio.sleep(0.5)
 
     async def run(self) -> None:

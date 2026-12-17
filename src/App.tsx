@@ -313,9 +313,13 @@ export default function App() {
                   posts={state.channelPosts}
                   adminMessages={state.adminMessages}
                   channelMode={state.config.channelMode}
+                  paused={state.paused}
                   adminTelegramId={state.config.adminTelegramId}
                   onRunAdminCommand={(command, senderId) =>
                     postJson('/api/admin/command', { command, senderId })
+                  }
+                  onManualSend={(kind, customText, senderId) =>
+                    postJson('/api/admin/manual-send', { kind, customText, senderId })
                   }
                 />
               </div>

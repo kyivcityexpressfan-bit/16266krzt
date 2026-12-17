@@ -284,7 +284,8 @@ function canPublishNow(isAllClear = false): boolean {
 async function sendRealTelegramMessage(
   chatId: string,
   text: string,
-  replyToMessageId?: number | null
+  replyToMessageId?: number | null,
+  replyMarkup?: Record<string, unknown>
 ): Promise<number | null> {
   if (!ENV_BOT_TOKEN || !chatId) return null;
   const payload: Record<string, unknown> = {
@@ -294,6 +295,9 @@ async function sendRealTelegramMessage(
   };
   if (replyToMessageId) {
     payload.reply_to_message_id = replyToMessageId;
+  }
+  if (replyMarkup) {
+    payload.reply_markup = replyMarkup;
   }
 
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -372,7 +376,52 @@ async function publishChannelPost(
   return msgId;
 }
 
-function pushAdminDm(direction: 'bot_to_admin' | 'admin_to_bot', text: string, authorized = true) {
+let awaitingCustomTextFromAdmin = false;
+
+function buildTelegramInlineMenu() {
+  const modeLabel =
+    botState.config.channelMode === 'production' ? '📢 Бойовий канал' : '🧪 Тестовий канал';
+  const pauseBtn = botState.paused
+    ? { text: '▶️ Відновити', callback_data: 'cmd:resume' }
+    : { text: '⏸ Пауза', callback_data: 'cmd:pause' };
+
+  return {
+    inline_keyboard: [
+      [
+        { text: '✈️ Рух цілі', callback_data: 'send:target_movement' },
+        { text: '🟡 Жовтий рівень', callback_data: 'send:yellow' },
+      ],
+      [
+        { text: '🔴 Червоний рівень', callback_data: 'send:red' },
+        { text: '🟢 Відбій (reply)', callback_data: 'send:all_clear' },
+      ],
+      [{ text: '✍️ Написати свій текст у канал', callback_data: 'cmd:custom_text' }],
+      [pauseBtn, { text: '🗓 Графік 07–17', callback_data: 'cmd:schedule' }],
+      [
+        { text: '📊 Статус', callback_data: 'cmd:status' },
+        { text: '⏱ Затримка', callback_data: 'cmd:latency' },
+      ],
+      [{ text: `Канал: ${modeLabel} (змінити)`, callback_data: 'cmd:toggle_channel' }],
+    ],
+  };
+}
+
+function formatAdminStatusText(): string {
+  const mode = botState.config.channelMode === 'production' ? 'Бойовий' : 'Тестовий';
+  const work = botState.paused
+    ? 'На паузі'
+    : botState.manualOverrideActive
+    ? 'Ручний режим'
+    : 'За графіком';
+  return `🎛 Меню керування ботом (Ірпінь)\n• Рівень: ${botState.currentLevel.toUpperCase()}\n• Канал: ${mode}\n• Режим: ${work}\n• Графік: ${botState.effectiveKyivTime} (${botState.withinSchedule ? 'активний' : 'тиша'})`;
+}
+
+function pushAdminDm(
+  direction: 'bot_to_admin' | 'admin_to_bot',
+  text: string,
+  authorized = true,
+  hasInlineMenu = false
+) {
   const eff = getEffectiveClock(botState);
   botState.adminMessages.unshift({
     id: uid(),
@@ -381,11 +430,131 @@ function pushAdminDm(direction: 'bot_to_admin' | 'admin_to_bot', text: string, a
     timestampIso: new Date().toISOString(),
     kyivTimeStr: eff.hhmm,
     authorized,
+    hasInlineMenu,
   });
   botState.adminMessages = botState.adminMessages.slice(0, 40);
   if (direction === 'bot_to_admin' && HAS_LIVE_ENV && botState.config.adminTelegramId) {
-    void sendRealTelegramMessage(botState.config.adminTelegramId, text);
+    void sendRealTelegramMessage(
+      botState.config.adminTelegramId,
+      text,
+      null,
+      hasInlineMenu ? buildTelegramInlineMenu() : undefined
+    );
   }
+}
+
+async function manualSendFromAdmin(
+  kind: 'target_movement' | 'yellow' | 'red' | 'all_clear' | 'custom',
+  customText?: string
+): Promise<{ ok: boolean; reply: string }> {
+  const startMs = performance.now();
+  if (kind === 'custom') {
+    const clean = (customText || '').trim();
+    if (!clean) return { ok: false, reply: 'Текст порожній.' };
+    if (OPSEC_REGEXES.some((rx) => rx.test(clean))) {
+      botState.opsecBlockedCount += 1;
+      addAudit('opsec', 'БЛОК БЕЗПЕКИ: ручне повідомлення містить згадку ППО/прильоту/координат.');
+      return { ok: false, reply: '🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.' };
+    }
+    const msgId = await publishChannelPost('yellow', clean, 'Ручна відправка адміном (свій текст)', startMs);
+    return { ok: true, reply: `📨 Надіслано в канал (#${msgId}): ${clean}` };
+  }
+
+  if (kind === 'target_movement') {
+    botState.currentLevel = 'target_movement';
+    const msgId = await publishChannelPost(
+      'target_movement',
+      botState.messages.targetMovement,
+      'Ручна відправка з меню адміна (Рух цілі)',
+      startMs
+    );
+    if (msgId) botState.lastAlertMessageId = msgId;
+    return { ok: true, reply: `✈️ Надіслано «Рух цілі» (#${msgId})` };
+  }
+
+  if (kind === 'yellow') {
+    botState.officialApiAlertActive = true;
+    botState.currentLevel = 'yellow';
+    const msgId = await publishChannelPost(
+      'yellow',
+      botState.messages.yellowAlert,
+      'Ручна відправка з меню адміна (Жовтий рівень)',
+      startMs
+    );
+    if (msgId) botState.lastAlertMessageId = msgId;
+    return { ok: true, reply: `🟡 Надіслано «Жовтий рівень» (#${msgId})` };
+  }
+
+  if (kind === 'red') {
+    botState.officialApiAlertActive = true;
+    botState.currentLevel = 'red';
+    const msgId = await publishChannelPost(
+      'red',
+      botState.messages.redAlert,
+      'Ручна відправка з меню адміна (Червоний рівень)',
+      startMs
+    );
+    if (msgId) botState.lastAlertMessageId = msgId;
+    return { ok: true, reply: `🔴 Надіслано «Червоний рівень» (#${msgId})` };
+  }
+
+  // all_clear
+  botState.officialApiAlertActive = false;
+  botState.currentLevel = 'clear';
+  botState.carryoverPendingAllClear = false;
+  botState.morningStatusSentForCurrentAlert = false;
+  const msgId = await publishChannelPost(
+    'clear',
+    botState.messages.allClear,
+    'Ручна відправка з меню адміна (Відбій reply)',
+    startMs,
+    botState.lastAlertMessageId
+  );
+  return { ok: true, reply: `🟢 Надіслано «Відбій» (#${msgId})` };
+}
+
+async function handleAdminAction(action: string, actorId: string): Promise<boolean> {
+  if (actorId !== botState.config.adminTelegramId) {
+    pushAdminDm('admin_to_bot', `[ID ${actorId}] ${action}`, false);
+    addAudit('opsec', `Відхилено дію "${action}" від неавторизованого Telegram ID ${actorId}.`);
+    broadcastState();
+    return false;
+  }
+
+  if (action.startsWith('send:')) {
+    const kind = action.split(':')[1] as 'target_movement' | 'yellow' | 'red' | 'all_clear';
+    const res = await manualSendFromAdmin(kind);
+    pushAdminDm('bot_to_admin', res.reply, true, true);
+    broadcastState();
+    return true;
+  }
+  if (action === 'cmd:toggle_channel') {
+    botState.config.channelMode =
+      botState.config.channelMode === 'production' ? 'test' : 'production';
+    pushAdminDm(
+      'bot_to_admin',
+      `🔁 Перемкнуто на ${botState.config.channelMode === 'production' ? 'бойовий' : 'тестовий'} канал.`,
+      true,
+      true
+    );
+    addAudit('logic', `Канал змінено на ${botState.config.channelMode}.`);
+    broadcastState();
+    return true;
+  }
+  if (action === 'cmd:custom_text') {
+    awaitingCustomTextFromAdmin = true;
+    pushAdminDm('bot_to_admin', '✍️ Надішліть свій текст наступним повідомленням (або /say текст).', true, false);
+    broadcastState();
+    return true;
+  }
+  const cmdMap: Record<string, string> = {
+    'cmd:pause': '/pause',
+    'cmd:resume': '/resume',
+    'cmd:schedule': '/schedule',
+    'cmd:latency': '/latency',
+    'cmd:status': '/status',
+  };
+  return handleAdminCommand(cmdMap[action] || '/menu', actorId);
 }
 
 async function handleAdminCommand(cleanCmd: string, actorId: string): Promise<boolean> {
@@ -398,32 +567,42 @@ async function handleAdminCommand(cleanCmd: string, actorId: string): Promise<bo
 
   pushAdminDm('admin_to_bot', cleanCmd, true);
 
-  if (cleanCmd === '/pause') {
+  if (cleanCmd === '/start' || cleanCmd === '/menu') {
+    awaitingCustomTextFromAdmin = false;
+    pushAdminDm('bot_to_admin', formatAdminStatusText(), true, true);
+  } else if (cleanCmd === '/cancel') {
+    awaitingCustomTextFromAdmin = false;
+    pushAdminDm('bot_to_admin', 'Скасовано.', true, true);
+  } else if (cleanCmd.startsWith('/say ')) {
+    const res = await manualSendFromAdmin('custom', cleanCmd.slice(5));
+    pushAdminDm('bot_to_admin', res.reply, true, true);
+  } else if (awaitingCustomTextFromAdmin && !cleanCmd.startsWith('/')) {
+    awaitingCustomTextFromAdmin = false;
+    const res = await manualSendFromAdmin('custom', cleanCmd);
+    pushAdminDm('bot_to_admin', res.reply, true, true);
+  } else if (cleanCmd === '/pause') {
     botState.paused = true;
-    pushAdminDm('bot_to_admin', '⏸ Бота призупинено (/pause). Публікацію в канал вимкнено, збір даних триває.');
+    pushAdminDm('bot_to_admin', '⏸ Бота призупинено (/pause). Публікацію в канал вимкнено, збір даних триває.', true, true);
     addAudit('telegram', 'Адмін виконав /pause.');
   } else if (cleanCmd === '/resume') {
     botState.paused = false;
     botState.manualOverrideActive = true;
-    pushAdminDm('bot_to_admin', '▶️ Роботу бота відновлено (/resume). Увімкнено ручний режим поза розкладом.');
+    pushAdminDm('bot_to_admin', '▶️ Роботу бота відновлено (/resume). Увімкнено ручний режим поза розкладом.', true, true);
     addAudit('telegram', 'Адмін виконав /resume (ручний режим активний).');
   } else if (cleanCmd === '/schedule') {
     botState.paused = false;
     botState.manualOverrideActive = false;
-    pushAdminDm('bot_to_admin', `🗓 Повернуто автоматичний розклад ${botState.config.scheduleStart}–${botState.config.scheduleEnd} Europe/Kyiv.`);
+    pushAdminDm('bot_to_admin', `🗓 Повернуто автоматичний розклад ${botState.config.scheduleStart}–${botState.config.scheduleEnd} Europe/Kyiv.`, true, true);
     addAudit('schedule', 'Повернуто автоматичний графік публікацій.');
   } else if (cleanCmd === '/latency') {
     const last = botState.lastEventLatencyMs ?? 0;
     const avg = botState.avgLatencyMs ?? 0;
-    pushAdminDm('bot_to_admin', `⏱ Затримка (виявлення → Telegram): остання ${last} мс | середня ${avg} мс`);
+    pushAdminDm('bot_to_admin', `⏱ Затримка (виявлення → Telegram): остання ${last} мс | середня ${avg} мс`, true, true);
     addAudit('logic', `Адмін запросив /latency (${last} мс / сер. ${avg} мс).`);
   } else if (cleanCmd === '/status') {
-    pushAdminDm(
-      'bot_to_admin',
-      `📊 Статус: ${botState.currentLevel.toUpperCase()} | Канал: ${botState.config.channelMode} | Пауза: ${botState.paused ? 'так' : 'ні'} | Графік: ${botState.effectiveKyivTime} (${botState.withinSchedule ? 'активний' : 'тиша'})`
-    );
+    pushAdminDm('bot_to_admin', formatAdminStatusText(), true, true);
   } else {
-    pushAdminDm('bot_to_admin', 'Доступні команди: /pause, /resume, /schedule, /latency, /status');
+    pushAdminDm('bot_to_admin', 'Натисніть кнопку нижче або надішліть /menu, /say <текст>, /pause, /resume, /latency', true, true);
   }
 
   broadcastState();
@@ -552,8 +731,28 @@ function startAutonomousBackgroundLoops() {
   };
   void runPollTick();
 
-  // 2. Telegram admin commands long-polling loop (/pause, /resume, /latency)
+  // 2. Telegram admin commands & inline menu long-polling loop
   const runUpdatesLoop = async () => {
+    try {
+      await fetch(`https://api.telegram.org/bot${ENV_BOT_TOKEN}/setMyCommands`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          commands: [
+            { command: 'menu', description: 'Меню керування і ручної відправки' },
+            { command: 'say', description: 'Надіслати свій текст у канал (/say текст)' },
+            { command: 'pause', description: 'Призупинити публікації' },
+            { command: 'resume', description: 'Увімкнути ручний режим' },
+            { command: 'schedule', description: 'Повернути графік 07:00-17:00' },
+            { command: 'latency', description: 'Замір затримки' },
+            { command: 'status', description: 'Поточний стан бота' },
+          ],
+        }),
+      });
+    } catch {
+      // Ignore transient startup failure
+    }
+
     while (true) {
       try {
         const resp = await fetch(
@@ -562,13 +761,30 @@ function startAutonomousBackgroundLoops() {
         if (resp.ok) {
           const data = (await resp.json()) as {
             ok?: boolean;
-            result?: Array<{ update_id: number; message?: { from?: { id?: number }; text?: string } }>;
+            result?: Array<{
+              update_id: number;
+              callback_query?: { id: string; from?: { id?: number }; data?: string };
+              message?: { from?: { id?: number }; text?: string };
+            }>;
           };
           for (const upd of data.result ?? []) {
             telegramUpdateOffset = upd.update_id + 1;
+            if (upd.callback_query) {
+              const cb = upd.callback_query;
+              const fromId = String(cb.from?.id ?? '');
+              await fetch(`https://api.telegram.org/bot${ENV_BOT_TOKEN}/answerCallbackQuery`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ callback_query_id: cb.id }),
+              }).catch(() => {});
+              if (cb.data && fromId) {
+                await handleAdminAction(cb.data, fromId);
+              }
+              continue;
+            }
             const txt = (upd.message?.text ?? '').trim();
             const fromId = String(upd.message?.from?.id ?? '');
-            if (txt.startsWith('/') && fromId) {
+            if (txt && fromId) {
               await handleAdminCommand(txt, fromId);
             }
           }
@@ -899,12 +1115,34 @@ async function startServer() {
     const { command, senderId } = req.body as { command: string; senderId?: string };
     const cleanCmd = (command || '').trim();
     const actorId = (senderId || botState.config.adminTelegramId).trim();
-    const authorized = await handleAdminCommand(cleanCmd, actorId);
+    const authorized = cleanCmd.startsWith('cmd:') || cleanCmd.startsWith('send:')
+      ? await handleAdminAction(cleanCmd, actorId)
+      : await handleAdminCommand(cleanCmd, actorId);
     if (!authorized) {
       res.status(403).json({ authorized: false, state: botState });
       return;
     }
     res.json({ authorized: true, state: botState });
+  });
+
+  app.post('/api/admin/manual-send', async (req, res) => {
+    const { kind, customText, senderId } = req.body as {
+      kind: 'target_movement' | 'yellow' | 'red' | 'all_clear' | 'custom';
+      customText?: string;
+      senderId?: string;
+    };
+    const actorId = (senderId || botState.config.adminTelegramId).trim();
+    if (actorId !== botState.config.adminTelegramId) {
+      pushAdminDm('admin_to_bot', `[ID ${actorId}] manual-send:${kind}`, false);
+      addAudit('opsec', `Відхилено ручну відправку від неавторизованого Telegram ID ${actorId}.`);
+      broadcastState();
+      res.status(403).json({ authorized: false, state: botState });
+      return;
+    }
+    const result = await manualSendFromAdmin(kind, customText);
+    pushAdminDm('bot_to_admin', result.reply, true, true);
+    broadcastState();
+    res.json({ authorized: true, ok: result.ok, state: botState });
   });
 
   app.post('/api/reset', (_req, res) => {
