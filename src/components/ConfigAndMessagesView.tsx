@@ -332,7 +332,7 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
           </div>
         </div>
 
-        {/* Channel Mode & Security */}
+        {/* Channel Mode & Primary Source */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs text-slate-400 mb-1">Режим каналу</label>
@@ -351,15 +351,21 @@ export const ConfigAndMessagesView: React.FC<ConfigAndMessagesViewProps> = ({
             </select>
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">ID Адміна Telegram</label>
-            <input
-              type="text"
-              value={draftConfig.adminTelegramId}
+            <label className="block text-xs text-slate-400 mb-1">Основне джерело</label>
+            <select
+              value={draftConfig.primarySource}
               onChange={(e) =>
-                setDraftConfig({ ...draftConfig, adminTelegramId: e.target.value })
+                setDraftConfig({
+                  ...draftConfig,
+                  primarySource: e.target.value as BotConfig['primarySource'],
+                })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-            />
+              className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
+            >
+              <option value="etryvoga">ТГК єТривога (Бучанський р-н)</option>
+              <option value="alerts.in.ua">alerts.in.ua</option>
+              <option value="ukrainealarm.com">ukrainealarm.com</option>
+            </select>
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">Алерт простою (с)</label>

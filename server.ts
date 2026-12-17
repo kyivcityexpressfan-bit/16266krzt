@@ -22,14 +22,23 @@ const STATE_FILE = path.join(STATE_DIR, 'bot_state.json');
 const ENV_BOT_TOKEN = process.env.BOT_TOKEN || '';
 const ENV_ALERTS_IN_UA_TOKEN = process.env.ALERTS_IN_UA_TOKEN || '';
 const ENV_UKRAINE_ALARM_TOKEN = process.env.UKRAINE_ALARM_TOKEN || '';
-const HAS_LIVE_ENV = Boolean(
-  ENV_BOT_TOKEN && (ENV_ALERTS_IN_UA_TOKEN || ENV_UKRAINE_ALARM_TOKEN)
-);
+const HAS_LIVE_ENV = Boolean(ENV_BOT_TOKEN);
+
+const ETRYVOGA_URL = 'https://t.me/s/UkraineAlarmSignal';
+const BUCHA_KEYWORDS = [
+  'бучанський район',
+  'бучанськ',
+  'ірпінь',
+  'ірпінськ',
+  'буча',
+  'гостомель',
+];
 
 const DEFAULT_CONFIG: BotConfig = {
   pollIntervalSec: 1.5,
-  primarySource: 'alerts.in.ua',
-  backupSource: 'ukrainealarm.com',
+  primarySource: 'etryvoga',
+  backupSource: 'alerts.in.ua',
+  targetLocationLabel: 'Бучанський район (Ірпінь)',
   sourceTimeoutAlertSec: 30,
   scheduleStart: '07:00',
   scheduleEnd: '17:00',
@@ -42,12 +51,11 @@ const DEFAULT_CONFIG: BotConfig = {
   channelMode: process.env.CHANNEL_MODE === 'production' ? 'production' : 'test',
   testChannelId: process.env.TEST_CHANNEL_ID || '-1002199990001',
   prodChannelId: process.env.PROD_CHANNEL_ID || '-1002188880002',
-  adminTelegramId: process.env.ADMIN_TELEGRAM_ID || '519482710',
   monitoringChannels: [
-    { id: 'ch1', handle: '@kpszsu', title: 'Повітряні Сили ЗС України', priority: 10, enabled: true },
-    { id: 'ch2', handle: '@kyiv_monitor', title: 'Монітор Київщина / Ірпінь', priority: 9, enabled: true },
-    { id: 'ch3', handle: '@vanek_nikolaev', title: 'Николаевский Ванёк', priority: 8, enabled: true },
-    { id: 'ch4', handle: '@war_monitor_ua', title: 'Оперативний Монітор', priority: 7, enabled: true },
+    { id: 'ch0', handle: '@UkraineAlarmSignal', title: 'єТривога (Бучанський район)', priority: 10, enabled: true },
+    { id: 'ch1', handle: '@kpszsu', title: 'Повітряні Сили ЗС України', priority: 9, enabled: true },
+    { id: 'ch2', handle: '@kyiv_monitor', title: 'Монітор Київщина / Ірпінь', priority: 8, enabled: true },
+    { id: 'ch3', handle: '@vanek_nikolaev', title: 'Николаевский Ванёк', priority: 7, enabled: true },
   ],
 };
 
@@ -136,7 +144,7 @@ function createInitialState(): BotRuntimeState {
     rateLimitRetryAfterSec: 0,
     sources: {
       primary: {
-        name: 'alerts.in.ua',
+        name: 'ТГК єТривога (Бучанський район)',
         role: 'primary',
         status: 'online',
         lastSuccessIso: nowIso,
@@ -145,7 +153,7 @@ function createInitialState(): BotRuntimeState {
         adminAlerted: false,
       },
       backup: {
-        name: 'ukrainealarm.com',
+        name: 'alerts.in.ua / ukrainealarm.com',
         role: 'backup',
         status: 'online',
         lastSuccessIso: nowIso,
@@ -166,7 +174,7 @@ function createInitialState(): BotRuntimeState {
     channelPosts: [],
     adminMessages: [],
     latencyHistory: [
-      { id: uid(), event: 'Ініціалізація рушія (in-memory)', detectToSendMs: 38, timestampIso: nowIso },
+      { id: uid(), event: 'Ініціалізація рушія (ТГК єТривога · Бучанський район)', detectToSendMs: 38, timestampIso: nowIso },
     ],
     auditLogs: [
       {
@@ -175,8 +183,8 @@ function createInitialState(): BotRuntimeState {
         kyivTimeStr: live.hhmm,
         category: 'logic',
         message: HAS_LIVE_ENV
-          ? 'Автономний серверний воркер запущено (працює 24/7 незалежно від браузера).'
-          : 'Бот ініціалізовано. Для 24/7 роботи поза браузером запустіть Python-воркер на VPS / Fly.io / Railway або додайте токени в Secrets.',
+          ? 'Серверний воркер запущено: читання тривог Бучанського району з ТГК єТривога без ADMIN_TELEGRAM_ID.'
+          : 'Бот ініціалізовано: джерело ТГК єТривога (Бучанський район), керування через /menu без ADMIN_TELEGRAM_ID.',
       },
     ],
     config: DEFAULT_CONFIG,
@@ -186,6 +194,9 @@ function createInitialState(): BotRuntimeState {
 
 let nextTelegramMsgId = 1042;
 const targetCooldownMap = new Map<string, number>();
+const rememberedAdminChats = new Set<string>();
+let lastEtryvogaPostId = 0;
+let etryvogaInitialized = false;
 let earlySignalsBuffer: {
   source: string;
   targetKey: string;
@@ -376,7 +387,7 @@ async function publishChannelPost(
   return msgId;
 }
 
-let awaitingCustomTextFromAdmin = false;
+const awaitingCustomTextChats = new Set<string>();
 
 function buildTelegramInlineMenu() {
   const modeLabel =
@@ -413,14 +424,14 @@ function formatAdminStatusText(): string {
     : botState.manualOverrideActive
     ? 'Ручний режим'
     : 'За графіком';
-  return `🎛 Меню керування ботом (Ірпінь)\n• Рівень: ${botState.currentLevel.toUpperCase()}\n• Канал: ${mode}\n• Режим: ${work}\n• Графік: ${botState.effectiveKyivTime} (${botState.withinSchedule ? 'активний' : 'тиша'})`;
+  return `🎛 Меню керування ботом (Ірпінь · Бучанський район)\n• Джерело: ТГК єТривога\n• Рівень: ${botState.currentLevel.toUpperCase()}\n• Канал: ${mode}\n• Режим: ${work}\n• Графік: ${botState.effectiveKyivTime} (${botState.withinSchedule ? 'активний' : 'тиша'})`;
 }
 
 function pushAdminDm(
   direction: 'bot_to_admin' | 'admin_to_bot',
   text: string,
-  authorized = true,
-  hasInlineMenu = false
+  hasInlineMenu = false,
+  targetChatId?: string
 ) {
   const eff = getEffectiveClock(botState);
   botState.adminMessages.unshift({
@@ -429,17 +440,19 @@ function pushAdminDm(
     text,
     timestampIso: new Date().toISOString(),
     kyivTimeStr: eff.hhmm,
-    authorized,
     hasInlineMenu,
   });
   botState.adminMessages = botState.adminMessages.slice(0, 40);
-  if (direction === 'bot_to_admin' && HAS_LIVE_ENV && botState.config.adminTelegramId) {
-    void sendRealTelegramMessage(
-      botState.config.adminTelegramId,
-      text,
-      null,
-      hasInlineMenu ? buildTelegramInlineMenu() : undefined
-    );
+  if (direction === 'bot_to_admin' && HAS_LIVE_ENV) {
+    const targets = targetChatId ? [targetChatId] : Array.from(rememberedAdminChats);
+    for (const cid of targets) {
+      void sendRealTelegramMessage(
+        cid,
+        text,
+        null,
+        hasInlineMenu ? buildTelegramInlineMenu() : undefined
+      );
+    }
   }
 }
 
@@ -456,7 +469,7 @@ async function manualSendFromAdmin(
       addAudit('opsec', 'БЛОК БЕЗПЕКИ: ручне повідомлення містить згадку ППО/прильоту/координат.');
       return { ok: false, reply: '🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.' };
     }
-    const msgId = await publishChannelPost('yellow', clean, 'Ручна відправка адміном (свій текст)', startMs);
+    const msgId = await publishChannelPost('yellow', clean, 'Ручна відправка з меню (свій текст)', startMs);
     return { ok: true, reply: `📨 Надіслано в канал (#${msgId}): ${clean}` };
   }
 
@@ -465,7 +478,7 @@ async function manualSendFromAdmin(
     const msgId = await publishChannelPost(
       'target_movement',
       botState.messages.targetMovement,
-      'Ручна відправка з меню адміна (Рух цілі)',
+      'Ручна відправка з меню (Рух цілі)',
       startMs
     );
     if (msgId) botState.lastAlertMessageId = msgId;
@@ -478,7 +491,7 @@ async function manualSendFromAdmin(
     const msgId = await publishChannelPost(
       'yellow',
       botState.messages.yellowAlert,
-      'Ручна відправка з меню адміна (Жовтий рівень)',
+      'Ручна відправка з меню (Жовтий рівень)',
       startMs
     );
     if (msgId) botState.lastAlertMessageId = msgId;
@@ -491,14 +504,13 @@ async function manualSendFromAdmin(
     const msgId = await publishChannelPost(
       'red',
       botState.messages.redAlert,
-      'Ручна відправка з меню адміна (Червоний рівень)',
+      'Ручна відправка з меню (Червоний рівень)',
       startMs
     );
     if (msgId) botState.lastAlertMessageId = msgId;
     return { ok: true, reply: `🔴 Надіслано «Червоний рівень» (#${msgId})` };
   }
 
-  // all_clear
   botState.officialApiAlertActive = false;
   botState.currentLevel = 'clear';
   botState.carryoverPendingAllClear = false;
@@ -506,27 +518,22 @@ async function manualSendFromAdmin(
   const msgId = await publishChannelPost(
     'clear',
     botState.messages.allClear,
-    'Ручна відправка з меню адміна (Відбій reply)',
+    'Ручна відправка з меню (Відбій reply)',
     startMs,
     botState.lastAlertMessageId
   );
   return { ok: true, reply: `🟢 Надіслано «Відбій» (#${msgId})` };
 }
 
-async function handleAdminAction(action: string, actorId: string): Promise<boolean> {
-  if (actorId !== botState.config.adminTelegramId) {
-    pushAdminDm('admin_to_bot', `[ID ${actorId}] ${action}`, false);
-    addAudit('opsec', `Відхилено дію "${action}" від неавторизованого Telegram ID ${actorId}.`);
-    broadcastState();
-    return false;
-  }
+async function handleAdminAction(action: string, chatId = 'web'): Promise<void> {
+  if (chatId !== 'web') rememberedAdminChats.add(chatId);
 
   if (action.startsWith('send:')) {
     const kind = action.split(':')[1] as 'target_movement' | 'yellow' | 'red' | 'all_clear';
     const res = await manualSendFromAdmin(kind);
-    pushAdminDm('bot_to_admin', res.reply, true, true);
+    pushAdminDm('bot_to_admin', res.reply, true, chatId === 'web' ? undefined : chatId);
     broadcastState();
-    return true;
+    return;
   }
   if (action === 'cmd:toggle_channel') {
     botState.config.channelMode =
@@ -535,17 +542,22 @@ async function handleAdminAction(action: string, actorId: string): Promise<boole
       'bot_to_admin',
       `🔁 Перемкнуто на ${botState.config.channelMode === 'production' ? 'бойовий' : 'тестовий'} канал.`,
       true,
-      true
+      chatId === 'web' ? undefined : chatId
     );
     addAudit('logic', `Канал змінено на ${botState.config.channelMode}.`);
     broadcastState();
-    return true;
+    return;
   }
   if (action === 'cmd:custom_text') {
-    awaitingCustomTextFromAdmin = true;
-    pushAdminDm('bot_to_admin', '✍️ Надішліть свій текст наступним повідомленням (або /say текст).', true, false);
+    awaitingCustomTextChats.add(chatId);
+    pushAdminDm(
+      'bot_to_admin',
+      '✍️ Надішліть свій текст наступним повідомленням (або /say текст).',
+      false,
+      chatId === 'web' ? undefined : chatId
+    );
     broadcastState();
-    return true;
+    return;
   }
   const cmdMap: Record<string, string> = {
     'cmd:pause': '/pause',
@@ -554,62 +566,119 @@ async function handleAdminAction(action: string, actorId: string): Promise<boole
     'cmd:latency': '/latency',
     'cmd:status': '/status',
   };
-  return handleAdminCommand(cmdMap[action] || '/menu', actorId);
+  await handleAdminCommand(cmdMap[action] || '/menu', chatId);
 }
 
-async function handleAdminCommand(cleanCmd: string, actorId: string): Promise<boolean> {
-  if (actorId !== botState.config.adminTelegramId) {
-    pushAdminDm('admin_to_bot', `[ID ${actorId}] ${cleanCmd}`, false);
-    addAudit('opsec', `Відхилено команду "${cleanCmd}" від неавторизованого Telegram ID ${actorId}.`);
-    broadcastState();
-    return false;
-  }
+async function handleAdminCommand(cleanCmd: string, chatId = 'web'): Promise<void> {
+  if (chatId !== 'web') rememberedAdminChats.add(chatId);
+  const targetCid = chatId === 'web' ? undefined : chatId;
 
-  pushAdminDm('admin_to_bot', cleanCmd, true);
+  pushAdminDm('admin_to_bot', cleanCmd, false, targetCid);
 
   if (cleanCmd === '/start' || cleanCmd === '/menu') {
-    awaitingCustomTextFromAdmin = false;
-    pushAdminDm('bot_to_admin', formatAdminStatusText(), true, true);
+    awaitingCustomTextChats.delete(chatId);
+    pushAdminDm('bot_to_admin', formatAdminStatusText(), true, targetCid);
   } else if (cleanCmd === '/cancel') {
-    awaitingCustomTextFromAdmin = false;
-    pushAdminDm('bot_to_admin', 'Скасовано.', true, true);
+    awaitingCustomTextChats.delete(chatId);
+    pushAdminDm('bot_to_admin', 'Скасовано.', true, targetCid);
   } else if (cleanCmd.startsWith('/say ')) {
     const res = await manualSendFromAdmin('custom', cleanCmd.slice(5));
-    pushAdminDm('bot_to_admin', res.reply, true, true);
-  } else if (awaitingCustomTextFromAdmin && !cleanCmd.startsWith('/')) {
-    awaitingCustomTextFromAdmin = false;
+    pushAdminDm('bot_to_admin', res.reply, true, targetCid);
+  } else if (awaitingCustomTextChats.has(chatId) && !cleanCmd.startsWith('/')) {
+    awaitingCustomTextChats.delete(chatId);
     const res = await manualSendFromAdmin('custom', cleanCmd);
-    pushAdminDm('bot_to_admin', res.reply, true, true);
+    pushAdminDm('bot_to_admin', res.reply, true, targetCid);
   } else if (cleanCmd === '/pause') {
     botState.paused = true;
-    pushAdminDm('bot_to_admin', '⏸ Бота призупинено (/pause). Публікацію в канал вимкнено, збір даних триває.', true, true);
-    addAudit('telegram', 'Адмін виконав /pause.');
+    pushAdminDm('bot_to_admin', '⏸ Бота призупинено (/pause). Публікацію в канал вимкнено.', true, targetCid);
+    addAudit('telegram', 'Виконано /pause.');
   } else if (cleanCmd === '/resume') {
     botState.paused = false;
     botState.manualOverrideActive = true;
-    pushAdminDm('bot_to_admin', '▶️ Роботу бота відновлено (/resume). Увімкнено ручний режим поза розкладом.', true, true);
-    addAudit('telegram', 'Адмін виконав /resume (ручний режим активний).');
+    pushAdminDm('bot_to_admin', '▶️ Роботу бота відновлено (/resume). Ручний режим активний.', true, targetCid);
+    addAudit('telegram', 'Виконано /resume (ручний режим активний).');
   } else if (cleanCmd === '/schedule') {
     botState.paused = false;
     botState.manualOverrideActive = false;
-    pushAdminDm('bot_to_admin', `🗓 Повернуто автоматичний розклад ${botState.config.scheduleStart}–${botState.config.scheduleEnd} Europe/Kyiv.`, true, true);
+    pushAdminDm('bot_to_admin', `🗓 Повернуто графік ${botState.config.scheduleStart}–${botState.config.scheduleEnd} Europe/Kyiv.`, true, targetCid);
     addAudit('schedule', 'Повернуто автоматичний графік публікацій.');
   } else if (cleanCmd === '/latency') {
     const last = botState.lastEventLatencyMs ?? 0;
     const avg = botState.avgLatencyMs ?? 0;
-    pushAdminDm('bot_to_admin', `⏱ Затримка (виявлення → Telegram): остання ${last} мс | середня ${avg} мс`, true, true);
-    addAudit('logic', `Адмін запросив /latency (${last} мс / сер. ${avg} мс).`);
+    pushAdminDm('bot_to_admin', `⏱ Затримка (виявлення → Telegram): остання ${last} мс | середня ${avg} мс`, true, targetCid);
+    addAudit('logic', `Запит /latency (${last} мс / сер. ${avg} мс).`);
   } else if (cleanCmd === '/status') {
-    pushAdminDm('bot_to_admin', formatAdminStatusText(), true, true);
+    pushAdminDm('bot_to_admin', formatAdminStatusText(), true, targetCid);
   } else {
-    pushAdminDm('bot_to_admin', 'Натисніть кнопку нижче або надішліть /menu, /say <текст>, /pause, /resume, /latency', true, true);
+    pushAdminDm('bot_to_admin', 'Натисніть кнопку нижче або надішліть /menu, /say <текст>, /pause, /resume, /latency', true, targetCid);
   }
 
   broadcastState();
-  return true;
 }
 
-// Autonomous background polling worker (runs 24/7 on server even with 0 browsers connected)
+function parseEtryvogaBuchaLevel(rawText: string): AlertLevel | null {
+  const low = rawText.toLowerCase();
+  if (!BUCHA_KEYWORDS.some((kw) => low.includes(kw))) {
+    return null;
+  }
+  if (low.includes('відбій') || rawText.includes('🟢')) return 'clear';
+  if (low.includes('червон') || rawText.includes('🔴') || low.includes('баліст') || low.includes('ракетн')) return 'red';
+  if (low.includes('бпла') || low.includes('шахед') || rawText.includes('🛸')) return 'target_movement';
+  if (low.includes('жовт') || rawText.includes('🟡') || low.includes('тривог')) return 'yellow';
+  return 'yellow';
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"');
+}
+
+async function fetchEtryvogaBuchaStatus(): Promise<{ level: AlertLevel | null; source: string }> {
+  const resp = await fetch(ETRYVOGA_URL, {
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!resp.ok) throw new Error(`єТривога HTTP ${resp.status}`);
+  const htmlBody = await resp.text();
+  const postRx = /data-post="UkraineAlarmSignal\/(\d+)"[\s\S]*?tgme_widget_message_text[^>]*>([\s\S]*?)<\/div>/g;
+  const posts: { id: number; text: string }[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = postRx.exec(htmlBody)) !== null) {
+    const id = Number(match[1]);
+    const clean = decodeHtmlEntities(match[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    posts.push({ id, text: clean });
+  }
+  if (posts.length === 0) {
+    return { level: null, source: 'єТривога (Бучанський район)' };
+  }
+  const newestId = Math.max(...posts.map((p) => p.id));
+  let detected: AlertLevel | null = null;
+
+  if (!etryvogaInitialized && lastEtryvogaPostId === 0) {
+    etryvogaInitialized = true;
+    for (const p of posts) {
+      const lvl = parseEtryvogaBuchaLevel(p.text);
+      if (lvl !== null) detected = lvl;
+    }
+    lastEtryvogaPostId = newestId;
+    return { level: detected, source: 'єТривога (Бучанський район)' };
+  }
+
+  etryvogaInitialized = true;
+  for (const p of posts) {
+    if (p.id <= lastEtryvogaPostId) continue;
+    const lvl = parseEtryvogaBuchaLevel(p.text);
+    if (lvl !== null) detected = lvl;
+  }
+  lastEtryvogaPostId = Math.max(lastEtryvogaPostId, newestId);
+  return { level: detected, source: 'єТривога (Бучанський район)' };
+}
+
 let wasWithinLiveSchedule = isWithinSchedule(
   getLiveKyivClock().hhmm,
   getLiveKyivClock().weekday,
@@ -618,59 +687,9 @@ let wasWithinLiveSchedule = isWithinSchedule(
 let primaryDownStartMs: number | null = null;
 let telegramUpdateOffset = 0;
 
-async function fetchKyivOfficialAlertStatus(): Promise<{ active: boolean; source: string }> {
-  // Primary: alerts.in.ua (location_uid 14 = Kyiv Oblast)
-  if (ENV_ALERTS_IN_UA_TOKEN) {
-    try {
-      const resp = await fetch('https://api.alerts.in.ua/v1/alerts/active.json', {
-        headers: { Authorization: `Bearer ${ENV_ALERTS_IN_UA_TOKEN}` },
-        signal: AbortSignal.timeout(2000),
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = (await resp.json()) as { alerts?: Array<{ location_uid?: string }> };
-      const active = Boolean(data.alerts?.some((a) => String(a.location_uid) === '14'));
-      primaryDownStartMs = null;
-      botState.sources.primary.status = 'online';
-      botState.sources.primary.downSeconds = 0;
-      botState.sources.primary.adminAlerted = false;
-      botState.sources.primary.lastSuccessIso = new Date().toISOString();
-      return { active, source: 'alerts.in.ua' };
-    } catch {
-      if (primaryDownStartMs === null) primaryDownStartMs = Date.now();
-      const downSec = Math.floor((Date.now() - primaryDownStartMs) / 1000);
-      botState.sources.primary.status = 'offline';
-      botState.sources.primary.downSeconds = downSec;
-      if (downSec >= botState.config.sourceTimeoutAlertSec && !botState.sources.primary.adminAlerted) {
-        botState.sources.primary.adminAlerted = true;
-        pushAdminDm(
-          'bot_to_admin',
-          `⚠️ Джерело alerts.in.ua недоступне понад ${botState.config.sourceTimeoutAlertSec}с. Працює резерв.`
-        );
-      }
-    }
-  }
-
-  // Backup: ukrainealarm.com (regionId 14 = Kyiv Oblast)
-  if (ENV_UKRAINE_ALARM_TOKEN) {
-    const resp = await fetch('https://api.ukrainealarm.com/api/v3/alerts/14', {
-      headers: { Authorization: ENV_UKRAINE_ALARM_TOKEN },
-      signal: AbortSignal.timeout(2000),
-    });
-    if (!resp.ok) throw new Error(`Backup HTTP ${resp.status}`);
-    const data = (await resp.json()) as Array<{ activeAlerts?: unknown[] }>;
-    const active = Boolean(data?.[0]?.activeAlerts?.length);
-    botState.sources.backup.status = 'online';
-    botState.sources.backup.lastSuccessIso = new Date().toISOString();
-    return { active, source: 'ukrainealarm.com' };
-  }
-
-  throw new Error('Офіційні API недоступні');
-}
-
 function startAutonomousBackgroundLoops() {
   if (!HAS_LIVE_ENV) return;
 
-  // 1. Official alerts polling loop (every 1.5s)
   const runPollTick = async () => {
     const startMs = performance.now();
     const clock = getLiveKyivClock();
@@ -678,7 +697,7 @@ function startAutonomousBackgroundLoops() {
 
     if (wasWithinLiveSchedule && !inSched && botState.officialApiAlertActive) {
       botState.carryoverPendingAllClear = true;
-      addAudit('schedule', `17:00: тривога триває — зафіксовано перехідний відбій.`);
+      addAudit('schedule', '17:00: тривога триває — зафіксовано перехідний відбій.');
     }
     if (!wasWithinLiveSchedule && inSched) {
       if (botState.officialApiAlertActive && !botState.morningStatusSentForCurrentAlert && !botState.paused) {
@@ -692,48 +711,71 @@ function startAutonomousBackgroundLoops() {
     wasWithinLiveSchedule = inSched;
 
     try {
-      const { active, source } = await fetchKyivOfficialAlertStatus();
-      if (active && !botState.officialApiAlertActive) {
+      const { level, source } = await fetchEtryvogaBuchaStatus();
+      primaryDownStartMs = null;
+      botState.sources.primary.status = 'online';
+      botState.sources.primary.downSeconds = 0;
+      botState.sources.primary.adminAlerted = false;
+      botState.sources.primary.lastSuccessIso = new Date().toISOString();
+
+      if (level === 'target_movement' && botState.currentLevel === 'clear') {
+        botState.currentLevel = 'target_movement';
+        if (canPublishNow()) {
+          const msgId = await publishChannelPost('target_movement', botState.messages.targetMovement, source, startMs);
+          if (msgId) botState.lastAlertMessageId = msgId;
+        }
+        broadcastState();
+      } else if (level === 'yellow' && botState.currentLevel !== 'yellow' && botState.currentLevel !== 'red') {
         botState.officialApiAlertActive = true;
         botState.currentLevel = 'yellow';
         botState.morningStatusSentForCurrentAlert = inSched;
         if (canPublishNow()) {
-          const msgId = await publishChannelPost(
-            'yellow',
-            botState.messages.yellowAlert,
-            `Офіційне API (${source}): Київська область`,
-            startMs
-          );
+          const msgId = await publishChannelPost('yellow', botState.messages.yellowAlert, source, startMs);
           if (msgId) botState.lastAlertMessageId = msgId;
         }
         broadcastState();
-      } else if (!active && botState.officialApiAlertActive) {
+      } else if (level === 'red' && botState.currentLevel !== 'red') {
+        botState.officialApiAlertActive = true;
+        botState.currentLevel = 'red';
+        botState.morningStatusSentForCurrentAlert = inSched;
+        if (canPublishNow()) {
+          const msgId = await publishChannelPost('red', botState.messages.redAlert, source, startMs);
+          if (msgId) botState.lastAlertMessageId = msgId;
+        }
+        broadcastState();
+      } else if (level === 'clear' && (botState.officialApiAlertActive || botState.currentLevel !== 'clear')) {
+        const wasActive = botState.officialApiAlertActive || botState.currentLevel === 'yellow' || botState.currentLevel === 'red';
         botState.officialApiAlertActive = false;
         botState.currentLevel = 'clear';
         botState.morningStatusSentForCurrentAlert = false;
-        if (canPublishNow(true)) {
-          await publishChannelPost(
-            'clear',
-            botState.messages.allClear,
-            'Офіційний відбій по API (reply)',
-            startMs,
-            botState.lastAlertMessageId
-          );
+        if (wasActive && canPublishNow(true)) {
+          await publishChannelPost('clear', botState.messages.allClear, `${source} (відбій reply)`, startMs, botState.lastAlertMessageId);
         }
         botState.carryoverPendingAllClear = false;
         broadcastState();
       }
     } catch {
-      // Handled via source down timer
+      if (primaryDownStartMs === null) primaryDownStartMs = Date.now();
+      const downSec = Math.floor((Date.now() - primaryDownStartMs) / 1000);
+      botState.sources.primary.status = 'offline';
+      botState.sources.primary.downSeconds = downSec;
+      if (downSec >= botState.config.sourceTimeoutAlertSec && !botState.sources.primary.adminAlerted) {
+        botState.sources.primary.adminAlerted = true;
+        pushAdminDm('bot_to_admin', `⚠️ Джерело єТривога недоступне понад ${botState.config.sourceTimeoutAlertSec}с.`);
+      }
     }
 
     setTimeout(runPollTick, Math.max(1000, botState.config.pollIntervalSec * 1000));
   };
   void runPollTick();
 
-  // 2. Telegram admin commands & inline menu long-polling loop
   const runUpdatesLoop = async () => {
     try {
+      await fetch(`https://api.telegram.org/bot${ENV_BOT_TOKEN}/deleteWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drop_pending_updates: false }),
+      });
       await fetch(`https://api.telegram.org/bot${ENV_BOT_TOKEN}/setMyCommands`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -763,29 +805,34 @@ function startAutonomousBackgroundLoops() {
             ok?: boolean;
             result?: Array<{
               update_id: number;
-              callback_query?: { id: string; from?: { id?: number }; data?: string };
-              message?: { from?: { id?: number }; text?: string };
+              callback_query?: {
+                id: string;
+                message?: { chat?: { id?: number } };
+                from?: { id?: number };
+                data?: string;
+              };
+              message?: { chat?: { id?: number }; text?: string };
             }>;
           };
           for (const upd of data.result ?? []) {
             telegramUpdateOffset = upd.update_id + 1;
             if (upd.callback_query) {
               const cb = upd.callback_query;
-              const fromId = String(cb.from?.id ?? '');
+              const chatId = String(cb.message?.chat?.id ?? cb.from?.id ?? '');
               await fetch(`https://api.telegram.org/bot${ENV_BOT_TOKEN}/answerCallbackQuery`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ callback_query_id: cb.id }),
               }).catch(() => {});
-              if (cb.data && fromId) {
-                await handleAdminAction(cb.data, fromId);
+              if (cb.data && chatId) {
+                await handleAdminAction(cb.data, chatId);
               }
               continue;
             }
             const txt = (upd.message?.text ?? '').trim();
-            const fromId = String(upd.message?.from?.id ?? '');
-            if (txt && fromId) {
-              await handleAdminCommand(txt, fromId);
+            const chatId = String(upd.message?.chat?.id ?? '');
+            if (txt && chatId) {
+              await handleAdminCommand(txt, chatId);
             }
           }
         }
@@ -843,10 +890,10 @@ async function startServer() {
   app.post('/api/simulate/telethon-signal', async (req, res) => {
     const startMs = performance.now();
     const {
-      source = '@kpszsu',
-      rawText = 'Зафіксовано БПЛА курсом на Ірпінь, ~38 км',
-      targetKey = 'uav_irpin_nw',
-      label = 'БПЛА Shahed → Ірпінь',
+      source = '@UkraineAlarmSignal',
+      rawText = 'Зафіксовано БПЛА у напрямку Бучанський район / Ірпінь, ~38 км',
+      targetKey = 'uav_bucha_irpin',
+      label = 'БПЛА Shahed → Бучанський район / Ірпінь',
       distanceKm = 38,
     } = req.body || {};
 
@@ -941,8 +988,6 @@ async function startServer() {
         );
         if (msgId) botState.lastAlertMessageId = msgId;
       }
-    } else {
-      addAudit('logic', `Отримано сигнал ${uniqueSources.join(' + ')} (${distanceKm} км) під час активної тривоги.`);
     }
 
     broadcastState();
@@ -965,13 +1010,13 @@ async function startServer() {
           const msgId = await publishChannelPost(
             nextLevel,
             text,
-            `Офіційне API (${botState.sources.primary.status === 'online' ? botState.config.primarySource : botState.config.backupSource}): Київська область`,
+            'ТГК єТривога: Бучанський район',
             startMs
           );
           if (msgId) botState.lastAlertMessageId = msgId;
         } else {
           botState.totalSuppressed += 1;
-          addAudit('schedule', 'Офіційна тривога активна поза графіком (канал мовчить, дані збережено в стані).');
+          addAudit('schedule', 'Тривога в Бучанському районі активна поза графіком (канал мовчить).');
         }
       } else if (forceRed && botState.currentLevel !== 'red') {
         botState.currentLevel = 'red';
@@ -979,13 +1024,13 @@ async function startServer() {
           const msgId = await publishChannelPost(
             'red',
             botState.messages.redAlert,
-            'Ескалація рівня загрози: жовтий → червоний',
+            'ТГК єТривога: підвищення рівня (жовтий → червоний)',
             startMs
           );
           if (msgId) botState.lastAlertMessageId = msgId;
         }
       } else {
-        addAudit('logic', 'Дедуплікація: офіційна тривога вже активна, повторне повідомлення не надсилається.');
+        addAudit('logic', 'Дедуплікація: тривога вже активна, повторне повідомлення не надсилається.');
       }
     } else {
       if (botState.officialApiAlertActive || botState.currentLevel !== 'clear') {
@@ -997,8 +1042,8 @@ async function startServer() {
         if (wasOfficial) {
           if (canPublishNow(true)) {
             const carryoverNote = botState.carryoverPendingAllClear
-              ? 'Перехідний відбій після 17:00 (тривога тривала на кінець графіка)'
-              : 'Офіційний відбій по API (reply на останню тривогу)';
+              ? 'Перехідний відбій після 17:00 (Бучанський район)'
+              : 'ТГК єТривога: Відбій Бучанський район (reply на тривогу)';
             await publishChannelPost(
               'clear',
               botState.messages.allClear,
@@ -1008,7 +1053,7 @@ async function startServer() {
             );
           } else {
             botState.totalSuppressed += 1;
-            addAudit('schedule', 'Відбій зафіксовано поза графіком (ранкова тривога не надсилалася — відбій мовчки).');
+            addAudit('schedule', 'Відбій зафіксовано поза графіком (ранкова тривога не надсилалася).');
           }
           botState.carryoverPendingAllClear = false;
         }
@@ -1068,7 +1113,7 @@ async function startServer() {
       botState.sources.primary.status = 'offline';
       botState.sources.primary.downSeconds = 10;
       botState.sources.primary.downSinceIso = nowIso;
-      addAudit('health', `Основне джерело ${botState.config.primarySource} недоступне (10с). Автопереключення на резерв ${botState.config.backupSource}.`);
+      addAudit('health', 'ТГК єТривога недоступний (10с). Автопереключення на резерв.');
     } else if (action === 'primary_down_35s') {
       botState.sources.primary.status = 'offline';
       botState.sources.primary.downSeconds = 35;
@@ -1077,17 +1122,17 @@ async function startServer() {
         botState.sources.primary.adminAlerted = true;
         pushAdminDm(
           'bot_to_admin',
-          `⚠️ Джерело ${botState.config.primarySource} недоступне понад ${botState.config.sourceTimeoutAlertSec}с (35с). Працює резерв ${botState.config.backupSource}. У канал нічого не надіслано.`
+          `⚠️ Джерело єТривога недоступне понад ${botState.config.sourceTimeoutAlertSec}с (35с). У канал нічого не надіслано.`
         );
       }
-      addAudit('health', `Простій > ${botState.config.sourceTimeoutAlertSec}с: надіслано сповіщення адміну в особисті, канал чистий.`);
+      addAudit('health', `Простій > ${botState.config.sourceTimeoutAlertSec}с: сповіщення надіслано адміну, канал чистий.`);
     } else {
       botState.sources.primary.status = 'online';
       botState.sources.primary.downSeconds = 0;
       botState.sources.primary.downSinceIso = null;
       botState.sources.primary.adminAlerted = false;
       botState.sources.primary.lastSuccessIso = nowIso;
-      addAudit('health', `Основне джерело ${botState.config.primarySource} відновлено.`);
+      addAudit('health', 'Джерело ТГК єТривога відновлено.');
     }
 
     broadcastState();
@@ -1112,35 +1157,23 @@ async function startServer() {
   });
 
   app.post('/api/admin/command', async (req, res) => {
-    const { command, senderId } = req.body as { command: string; senderId?: string };
+    const { command } = req.body as { command: string };
     const cleanCmd = (command || '').trim();
-    const actorId = (senderId || botState.config.adminTelegramId).trim();
-    const authorized = cleanCmd.startsWith('cmd:') || cleanCmd.startsWith('send:')
-      ? await handleAdminAction(cleanCmd, actorId)
-      : await handleAdminCommand(cleanCmd, actorId);
-    if (!authorized) {
-      res.status(403).json({ authorized: false, state: botState });
-      return;
+    if (cleanCmd.startsWith('cmd:') || cleanCmd.startsWith('send:')) {
+      await handleAdminAction(cleanCmd, 'web');
+    } else {
+      await handleAdminCommand(cleanCmd, 'web');
     }
     res.json({ authorized: true, state: botState });
   });
 
   app.post('/api/admin/manual-send', async (req, res) => {
-    const { kind, customText, senderId } = req.body as {
+    const { kind, customText } = req.body as {
       kind: 'target_movement' | 'yellow' | 'red' | 'all_clear' | 'custom';
       customText?: string;
-      senderId?: string;
     };
-    const actorId = (senderId || botState.config.adminTelegramId).trim();
-    if (actorId !== botState.config.adminTelegramId) {
-      pushAdminDm('admin_to_bot', `[ID ${actorId}] manual-send:${kind}`, false);
-      addAudit('opsec', `Відхилено ручну відправку від неавторизованого Telegram ID ${actorId}.`);
-      broadcastState();
-      res.status(403).json({ authorized: false, state: botState });
-      return;
-    }
     const result = await manualSendFromAdmin(kind, customText);
-    pushAdminDm('bot_to_admin', result.reply, true, true);
+    pushAdminDm('bot_to_admin', result.reply, true);
     broadcastState();
     res.json({ authorized: true, ok: result.ok, state: botState });
   });
@@ -1176,7 +1209,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Irpin Alert Bot Server running on http://0.0.0.0:${PORT} (mode: ${HAS_LIVE_ENV ? '24/7 live env' : 'simulation'})`);
+    console.log(`Irpin Alert Bot Server running on http://0.0.0.0:${PORT} (source: єТривога Бучанський район, without ADMIN_ID)`);
   });
 }
 

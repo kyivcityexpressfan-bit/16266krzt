@@ -72,7 +72,6 @@ export default function App() {
     if (!state) return;
     await postJson('/api/admin/command', {
       command: state.paused ? '/resume' : '/pause',
-      senderId: state.config.adminTelegramId,
     });
   };
 
@@ -119,7 +118,9 @@ export default function App() {
 
   const activeSourceLabel =
     state.sources.primary.status === 'online'
-      ? state.config.primarySource
+      ? state.config.primarySource === 'etryvoga'
+        ? 'ТГК єТривога (Бучанський р-н)'
+        : state.config.primarySource
       : `${state.config.backupSource} (резерв)`;
 
   return (
@@ -314,12 +315,11 @@ export default function App() {
                   adminMessages={state.adminMessages}
                   channelMode={state.config.channelMode}
                   paused={state.paused}
-                  adminTelegramId={state.config.adminTelegramId}
-                  onRunAdminCommand={(command, senderId) =>
-                    postJson('/api/admin/command', { command, senderId })
+                  onRunAdminCommand={(command) =>
+                    postJson('/api/admin/command', { command })
                   }
-                  onManualSend={(kind, customText, senderId) =>
-                    postJson('/api/admin/manual-send', { kind, customText, senderId })
+                  onManualSend={(kind, customText) =>
+                    postJson('/api/admin/manual-send', { kind, customText })
                   }
                 />
               </div>

@@ -29,6 +29,18 @@ export const PythonCodebaseView: React.FC<PythonCodebaseViewProps> = ({
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const handleDownloadSingleFile = () => {
+    const blob = new Blob([activeFile.content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = activeFile.path.split('/').pop() || 'file.py';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const handleDownloadZip = async () => {
     setDownloading(true);
     try {
@@ -101,30 +113,40 @@ export const PythonCodebaseView: React.FC<PythonCodebaseViewProps> = ({
           </div>
 
           <div className="lg:col-span-9 flex flex-col bg-[#080c14]">
-            <div className="flex items-center justify-between gap-4 px-5 py-3 border-b border-slate-800/80 bg-slate-900/40">
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3 border-b border-slate-800/80 bg-slate-900/40">
               <div className="min-w-0">
                 <div className="text-xs font-mono text-slate-200">{activeFile.path}</div>
                 <div className="text-xs text-slate-400 truncate mt-0.5">
                   {activeFile.description}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    Скопійовано
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Копіювати
-                  </>
-                )}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadSingleFile}
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Скачати файл
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      Скопійовано
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Копіювати
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
             <pre className="p-5 text-xs font-mono text-slate-200 overflow-auto max-h-[560px] leading-relaxed">
               <code>{activeFile.content}</code>

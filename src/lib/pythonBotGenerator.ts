@@ -29,7 +29,7 @@ MESSAGES = {
     "all_clear": """${escapePy(messages.allClear)}""",
 }
 
-# Заборонені патерни (ППО, місця прильотів, точні координати) — фільтр безпеки
+# Заборонені патерни (ПВО, місця прильотів, точні координати) — фільтр безпеки
 OPSEC_FORBIDDEN_PATTERNS = [
     r"\\bппо\\b",
     r"\\bпво\\b",
@@ -45,8 +45,8 @@ OPSEC_FORBIDDEN_PATTERNS = [
 
   const configPy = `# -*- coding: utf-8 -*-
 """
-config.py — Уся конфігурація бота тривог для м. Ірпінь.
-Секрети читаються виключно зі змінних середовища (GitHub Secrets / Hosting ENV).
+config.py — Уся конфігурація бота тривог для м. Ірпінь (Бучанський район).
+Працює без ADMIN_TELEGRAM_ID; основне джерело — ТГК єТривога (@UkraineAlarmSignal).
 """
 import os
 from dataclasses import dataclass
@@ -62,15 +62,23 @@ class Secrets:
     TELETHON_SESSION: str = os.getenv("TELETHON_SESSION", "")
 
 CONFIG: Dict[str, Any] = {
-    # Інтервал опитування офіційних API (1-2 секунди)
+    # Інтервал опитування ТГК єТривога та API (1-2 секунди)
     "POLL_INTERVAL_SEC": ${config.pollIntervalSec},
     "PRIMARY_SOURCE": "${config.primarySource}",
     "BACKUP_SOURCE": "${config.backupSource}",
     "SOURCE_DOWN_ALERT_SEC": ${config.sourceTimeoutAlertSec},
 
-    # Цільовий регіон (Київська область / Бучанський район / Ірпінь)
+    # Цільовий район: Бучанський район (Ірпінь) у ТГК єТривога
+    "ETRYVOGA_CHANNEL_URL": "https://t.me/s/UkraineAlarmSignal",
+    "TARGET_KEYWORDS_BUCHA": [
+        "бучанський район",
+        "бучанськ",
+        "ірпінь",
+        "ірпінськ",
+        "буча",
+        "гостомель",
+    ],
     "KYIV_OBLAST_UID": 14,
-    "IRPIN_HROMADA_ID": "1097",
 
     # Графік публікації в канал (Europe/Kyiv)
     "TIMEZONE": "Europe/Kyiv",
@@ -89,11 +97,10 @@ CONFIG: Dict[str, Any] = {
     "CHANNEL_MODE": os.getenv("CHANNEL_MODE", "${config.channelMode}"),
     "TEST_CHANNEL_ID": os.getenv("TEST_CHANNEL_ID", "${config.testChannelId}"),
     "PROD_CHANNEL_ID": os.getenv("PROD_CHANNEL_ID", "${config.prodChannelId}"),
-    "ADMIN_TELEGRAM_ID": int(os.getenv("ADMIN_TELEGRAM_ID", "${config.adminTelegramId}") or 0),
 
     "STATE_FILE": os.getenv("STATE_FILE", "data/bot_state.json"),
 
-    # Моніторингові канали та їх пріоритет (окремий Telethon акаунт-читач)
+    # Додаткові моніторингові канали (Telethon reader, за потреби)
     "MONITORING_CHANNELS": [
 ${channelsPy}
     ],
@@ -103,12 +110,11 @@ ${channelsPy}
   const stateStorePy = `# -*- coding: utf-8 -*-
 """
 state_store.py — Атомарне збереження стану на диск без запитів у гарячому циклі.
-Гарантує, що після перезапуску старі тривоги не дублюються.
 """
 import json
 import os
-from dataclasses import dataclass, asdict
-from typing import Optional
+from dataclasses import dataclass, asdict, field
+from typing import Optional, List
 
 @dataclass
 class BotState:
@@ -120,6 +126,8 @@ class BotState:
     paused: bool = False
     manual_override: bool = False
     channel_mode: str = ""
+    last_etryvoga_post_id: int = 0
+    admin_chat_ids: List[int] = field(default_factory=list)
     last_message_iso: Optional[str] = None
 
 class StateStore:
@@ -147,71 +155,141 @@ class StateStore:
 
   const alertsClientPy = `# -*- coding: utf-8 -*-
 """
-alerts_client.py — Опитування офіційних API тривог (alerts.in.ua + ukrainealarm.com)
-з автоматичним резервуванням та контролем простою > 30с.
+alerts_client.py — Читання тривог для Бучанського району з ТГК єТривога
+(t.me/UkraineAlarmSignal) без потреби в токенах, із резервом на alerts.in.ua / ukrainealarm.com.
 """
+import html
+import re
 import time
-from typing import Tuple, List, Dict, Any
+from typing import Optional, Tuple, List
 import aiohttp
 
+POST_RE = re.compile(
+    r'data-post="UkraineAlarmSignal/(\\d+)".*?tgme_widget_message_text[^>]*>(.*?)</div>',
+    re.S,
+)
+TAG_RE = re.compile(r"<[^>]+>")
+
 class AlertsClient:
-    def __init__(self, session: aiohttp.ClientSession, primary_token: str, backup_token: str):
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        etryvoga_url: str,
+        bucha_keywords: List[str],
+        primary_token: str = "",
+        backup_token: str = "",
+    ):
         self.session = session
+        self.etryvoga_url = etryvoga_url
+        self.bucha_keywords = [k.lower() for k in bucha_keywords]
         self.primary_token = primary_token
         self.backup_token = backup_token
         self.primary_down_since: float | None = None
-        self.backup_down_since: float | None = None
-        self.active_source = "alerts.in.ua"
+        self.active_source = "etryvoga"
+        self.initialized_baseline = False
 
-    async def fetch_active_alerts(self, oblast_uid: int) -> Tuple[bool, List[Dict[str, Any]], str]:
-        """Повертає (is_kyiv_oblast_active, all_active_regions, source_used)."""
-        if self.primary_token:
-            try:
-                active, regions = await self._fetch_alerts_in_ua(oblast_uid)
-                self.primary_down_since = None
-                self.active_source = "alerts.in.ua"
-                return active, regions, self.active_source
-            except Exception:
-                if self.primary_down_since is None:
-                    self.primary_down_since = time.monotonic()
+    def _parse_bucha_level(self, text: str) -> Optional[str]:
+        low = text.lower()
+        if not any(kw in low for kw in self.bucha_keywords):
+            return None
+        if "відбій" in low or "🟢" in text:
+            return "clear"
+        if "червон" in low or "🔴" in text or "баліст" in low or "ракетн" in low:
+            return "red"
+        if "бпла" in low or "шахед" in low or "🛸" in text:
+            return "target_movement"
+        if "жовт" in low or "🟡" in text or "тривог" in low:
+            return "yellow"
+        return "yellow"
 
-        if self.backup_token:
-            try:
-                active, regions = await self._fetch_ukrainealarm(oblast_uid)
-                self.backup_down_since = None
-                self.active_source = "ukrainealarm.com"
-                return active, regions, self.active_source
-            except Exception as exc:
-                if self.backup_down_since is None:
-                    self.backup_down_since = time.monotonic()
-                raise RuntimeError(f"Усі офіційні API недоступні: {exc}") from exc
+    async def fetch_bucha_status(
+        self, last_seen_post_id: int, oblast_uid: int
+    ) -> Tuple[Optional[str], int, str]:
+        """
+        Повертає (detected_level, newest_post_id, source_used).
+        detected_level може бути: None (немає нових подій), 'clear', 'target_movement', 'yellow', 'red'.
+        """
+        try:
+            level, newest_id = await self._fetch_etryvoga(last_seen_post_id)
+            self.primary_down_since = None
+            self.active_source = "etryvoga (ТГК єТривога)"
+            return level, newest_id, self.active_source
+        except Exception as exc:
+            if self.primary_down_since is None:
+                self.primary_down_since = time.monotonic()
 
-        raise RuntimeError("Не вказано жодного токена API тривог")
+            # Резервне джерело, якщо задано токен
+            if self.primary_token:
+                active = await self._fetch_alerts_in_ua(oblast_uid)
+                self.active_source = "alerts.in.ua (резерв)"
+                return ("yellow" if active else "clear"), last_seen_post_id, self.active_source
+            if self.backup_token:
+                active = await self._fetch_ukrainealarm(oblast_uid)
+                self.active_source = "ukrainealarm.com (резерв)"
+                return ("yellow" if active else "clear"), last_seen_post_id, self.active_source
+            raise RuntimeError(f"ТГК єТривога тимчасово недоступний: {exc}") from exc
 
-    async def _fetch_alerts_in_ua(self, oblast_uid: int) -> Tuple[bool, List[Dict[str, Any]]]:
+    async def _fetch_etryvoga(self, last_seen_post_id: int) -> Tuple[Optional[str], int]:
+        headers = {"User-Agent": "Mozilla/5.0"}
+        async with self.session.get(
+            self.etryvoga_url,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=3.0),
+        ) as resp:
+            resp.raise_for_status()
+            body = await resp.text()
+
+        matches = POST_RE.findall(body)
+        if not matches:
+            return None, last_seen_post_id
+
+        newest_id = max(int(pid) for pid, _ in matches)
+
+        # Перший старт без стану: запамʼятовуємо поточний пост, щоб не слати старі нічні події
+        if not self.initialized_baseline and last_seen_post_id == 0:
+            self.initialized_baseline = True
+            latest_bucha = None
+            for pid_str, raw_html in matches:
+                clean = TAG_RE.sub(" ", html.unescape(raw_html)).strip()
+                lvl = self._parse_bucha_level(clean)
+                if lvl is not None:
+                    latest_bucha = lvl
+            return latest_bucha, newest_id
+
+        self.initialized_baseline = True
+        detected_level: Optional[str] = None
+        for pid_str, raw_html in matches:
+            pid = int(pid_str)
+            if pid <= last_seen_post_id:
+                continue
+            clean = TAG_RE.sub(" ", html.unescape(raw_html)).strip()
+            lvl = self._parse_bucha_level(clean)
+            if lvl is not None:
+                detected_level = lvl
+
+        return detected_level, max(last_seen_post_id, newest_id)
+
+    async def _fetch_alerts_in_ua(self, oblast_uid: int) -> bool:
         url = "https://api.alerts.in.ua/v1/alerts/active.json"
         headers = {"Authorization": f"Bearer {self.primary_token}"}
         async with self.session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
             resp.raise_for_status()
             data = await resp.json()
-            alerts = data.get("alerts", [])
-            active = any(str(a.get("location_uid")) == str(oblast_uid) for a in alerts)
-            return active, alerts
+            return any(str(a.get("location_uid")) == str(oblast_uid) for a in data.get("alerts", []))
 
-    async def _fetch_ukrainealarm(self, oblast_uid: int) -> Tuple[bool, List[Dict[str, Any]]]:
+    async def _fetch_ukrainealarm(self, oblast_uid: int) -> bool:
         url = f"https://api.ukrainealarm.com/api/v3/alerts/{oblast_uid}"
         headers = {"Authorization": self.backup_token}
         async with self.session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
             resp.raise_for_status()
             data = await resp.json()
-            active = bool(data and data[0].get("activeAlerts"))
-            return active, data
+            return bool(data and data[0].get("activeAlerts"))
 `;
 
   const telethonPy = `# -*- coding: utf-8 -*-
 """
 telethon_listener.py — Подійне читання моніторингових каналів через окремий
-акаунт-читач Telethon (без опитування).
+акаунт-читач Telethon (за бажанням, якщо задані TELETHON_* змінні).
 """
 import re
 import time
@@ -220,7 +298,7 @@ from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from messages import OPSEC_FORBIDDEN_PATTERNS
 
-TARGET_KEYWORDS = ("ірпінь", "буча", "гостомель", "київщин", "шахед", "бпла", "ракета", "ціль")
+TARGET_KEYWORDS = ("ірпінь", "буча", "бучанськ", "гостомель", "шахед", "бпла", "ракета", "ціль")
 DISTANCE_RE = re.compile(r"(\\d{1,3})\\s*км", re.IGNORECASE)
 
 def sanitize_opsec(text: str) -> tuple[bool, str]:
@@ -262,7 +340,7 @@ async def start_telethon_listener(
             "source": meta["handle"],
             "priority": meta["priority"],
             "distance_km": distance_km,
-            "target_key": "air_target_kyiv_nw",
+            "target_key": "air_target_bucha_irpin",
             "detect_perf": detect_perf,
         })
 
@@ -272,9 +350,9 @@ async def start_telethon_listener(
 
   const botPy = `# -*- coding: utf-8 -*-
 """
-bot.py — Автономний 24/7 асинхронний бот тривог для м. Ірпінь.
-Працює на постійному сервері (VPS / Fly.io / Railway) незалежно від браузера чи акаунту.
-Має інтерактивне меню адміна (/menu) для ручної відправки повідомлень у канал.
+bot.py — Автономний 24/7 бот тривог для м. Ірпінь (Бучанський район).
+Джерело тривог: ТГК єТривога (t.me/UkraineAlarmSignal) + резервні API.
+Працює без ADMIN_TELEGRAM_ID — будь-хто, хто відкриє /start або /menu, бачить меню керування.
 """
 import asyncio
 import time
@@ -302,7 +380,7 @@ class IrpinAlertBot:
         self.latency_samples: list[float] = []
         self.was_within_schedule = self.is_within_schedule(datetime.now(KYIV_TZ))
         self.primary_alerted_down = False
-        self.awaiting_custom_text = False
+        self.awaiting_custom_text_chats: set[int] = set()
 
     def active_channel_mode(self) -> str:
         return self.state.channel_mode or CONFIG["CHANNEL_MODE"]
@@ -326,6 +404,12 @@ class IrpinAlertBot:
         if is_all_clear and self.state.carryover_pending_all_clear:
             return True
         return self.is_within_schedule(now)
+
+    def remember_admin_chat(self, chat_id: int) -> None:
+        if chat_id and chat_id not in self.state.admin_chat_ids:
+            self.state.admin_chat_ids.append(chat_id)
+            self.state.admin_chat_ids = self.state.admin_chat_ids[-10:]
+            self.store.save()
 
     def build_admin_menu(self) -> dict:
         mode_label = "📢 Бойовий канал" if self.active_channel_mode() == "production" else "🧪 Тестовий канал"
@@ -365,7 +449,8 @@ class IrpinAlertBot:
         mode = "Бойовий" if self.active_channel_mode() == "production" else "Тестовий"
         work = "На паузі" if self.state.paused else ("Ручний режим" if self.state.manual_override else "За графіком")
         return (
-            f"🎛 Меню керування ботом (Ірпінь)\\n"
+            f"🎛 Меню бота (Ірпінь · Бучанський район)\\n"
+            f"• Джерело: ТГК єТривога\\n"
             f"• Поточний рівень: {self.state.current_level.upper()}\\n"
             f"• Канал: {mode} ({self.target_channel_id()})\\n"
             f"• Режим роботи: {work}\\n"
@@ -405,19 +490,15 @@ class IrpinAlertBot:
             return res["result"]["message_id"]
         return None
 
-    async def notify_admin(self, text: str, reply_markup: dict | None = None) -> None:
-        if not CONFIG["ADMIN_TELEGRAM_ID"]:
-            return
-        payload: dict = {
-            "chat_id": CONFIG["ADMIN_TELEGRAM_ID"],
-            "text": text,
-        }
+    async def reply_chat(self, chat_id: int, text: str, reply_markup: dict | None = None) -> None:
+        payload: dict = {"chat_id": chat_id, "text": text}
         if reply_markup:
             payload["reply_markup"] = reply_markup
         await self.tg_request("sendMessage", payload)
 
-    async def send_menu(self) -> None:
-        await self.notify_admin(self.format_status_text(), reply_markup=self.build_admin_menu())
+    async def notify_all_admins(self, text: str) -> None:
+        for cid in self.state.admin_chat_ids:
+            await self.reply_chat(cid, text)
 
     async def manual_send_preset(self, kind: str) -> str:
         detect_perf = time.perf_counter()
@@ -427,7 +508,7 @@ class IrpinAlertBot:
                 self.state.current_level = "target_movement"
                 self.state.last_alert_message_id = msg_id
                 self.store.save()
-                return f"✅ Надіслано «Рух цілі» (#{msg_id})"
+                return f"✈️ Надіслано «Рух цілі» (#{msg_id})"
         elif kind == "yellow":
             msg_id = await self.send_channel(MESSAGES["yellow_alert"], detect_perf=detect_perf)
             if msg_id:
@@ -456,7 +537,7 @@ class IrpinAlertBot:
                 self.state.carryover_pending_all_clear = False
                 self.store.save()
                 return f"🟢 Надіслано «Відбій» (#{msg_id})"
-        return "❌ Не вдалося надіслати в канал (перевірте права бота та CHAT_ID)."
+        return "❌ Не вдалося надіслати в канал (перевірте права бота та ID каналу)."
 
     async def on_early_signal(self, sig: dict) -> None:
         detect_perf = sig.get("detect_perf", time.perf_counter())
@@ -483,15 +564,6 @@ class IrpinAlertBot:
                 self.state.last_alert_message_id = msg_id
                 self.store.save()
 
-        dist = sig["distance_km"]
-        if self.state.official_api_active and dist <= CONFIG["RED_DISTANCE_KM"] and self.state.current_level != "red":
-            if self.can_publish(now_kyiv):
-                msg_id = await self.send_channel(MESSAGES["red_alert"], detect_perf=detect_perf)
-                if msg_id:
-                    self.state.current_level = "red"
-                    self.state.last_alert_message_id = msg_id
-                    self.store.save()
-
     async def poll_official_loop(self) -> None:
         assert self.alerts_client is not None
         while True:
@@ -515,10 +587,24 @@ class IrpinAlertBot:
             self.was_within_schedule = in_sched
 
             try:
-                is_active, _, _ = await self.alerts_client.fetch_active_alerts(CONFIG["KYIV_OBLAST_UID"])
+                detected_level, newest_id, _ = await self.alerts_client.fetch_bucha_status(
+                    self.state.last_etryvoga_post_id,
+                    CONFIG["KYIV_OBLAST_UID"],
+                )
                 self.primary_alerted_down = False
+                if newest_id > self.state.last_etryvoga_post_id:
+                    self.state.last_etryvoga_post_id = newest_id
+                    self.store.save()
 
-                if is_active and not self.state.official_api_active:
+                if detected_level == "target_movement" and self.state.current_level == "clear":
+                    self.state.current_level = "target_movement"
+                    if self.can_publish(now_kyiv):
+                        msg_id = await self.send_channel(MESSAGES["target_movement"], detect_perf=detect_perf)
+                        if msg_id:
+                            self.state.last_alert_message_id = msg_id
+                    self.store.save()
+
+                elif detected_level == "yellow" and self.state.current_level not in ("yellow", "red"):
                     self.state.official_api_active = True
                     self.state.current_level = "yellow"
                     self.state.morning_status_sent = in_sched
@@ -528,11 +614,22 @@ class IrpinAlertBot:
                             self.state.last_alert_message_id = msg_id
                     self.store.save()
 
-                elif not is_active and self.state.official_api_active:
+                elif detected_level == "red" and self.state.current_level != "red":
+                    self.state.official_api_active = True
+                    self.state.current_level = "red"
+                    self.state.morning_status_sent = in_sched
+                    if self.can_publish(now_kyiv):
+                        msg_id = await self.send_channel(MESSAGES["red_alert"], detect_perf=detect_perf)
+                        if msg_id:
+                            self.state.last_alert_message_id = msg_id
+                    self.store.save()
+
+                elif detected_level == "clear" and (self.state.official_api_active or self.state.current_level != "clear"):
+                    was_active = self.state.official_api_active or self.state.current_level in ("yellow", "red")
                     self.state.official_api_active = False
                     self.state.current_level = "clear"
                     self.state.morning_status_sent = False
-                    if self.can_publish(now_kyiv, is_all_clear=True):
+                    if was_active and self.can_publish(now_kyiv, is_all_clear=True):
                         await self.send_channel(
                             MESSAGES["all_clear"],
                             reply_to=self.state.last_alert_message_id,
@@ -546,11 +643,13 @@ class IrpinAlertBot:
                 if down_since and (time.monotonic() - down_since) > CONFIG["SOURCE_DOWN_ALERT_SEC"]:
                     if not self.primary_alerted_down:
                         self.primary_alerted_down = True
-                        await self.notify_admin(f"⚠️ Джерело тривог недоступне > {CONFIG['SOURCE_DOWN_ALERT_SEC']}с: {exc}")
+                        await self.notify_all_admins(
+                            f"⚠️ Джерело єТривога недоступне > {CONFIG['SOURCE_DOWN_ALERT_SEC']}с: {exc}"
+                        )
 
             await asyncio.sleep(CONFIG["POLL_INTERVAL_SEC"])
 
-    async def handle_admin_action(self, action: str) -> str:
+    async def handle_admin_action(self, chat_id: int, action: str) -> str:
         if action.startswith("send:"):
             return await self.manual_send_preset(action.split(":", 1)[1])
         if action == "cmd:pause":
@@ -579,11 +678,12 @@ class IrpinAlertBot:
             self.store.save()
             return f"🔁 Перемкнуто на {'бойовий' if nxt == 'production' else 'тестовий'} канал."
         if action == "cmd:custom_text":
-            self.awaiting_custom_text = True
-            return "✍️ Надішліть наступним повідомленням текст, який потрібно опублікувати в канал (або /cancel для скасування)."
+            self.awaiting_custom_text_chats.add(chat_id)
+            return "✍️ Надішліть наступним повідомленням текст для каналу (або /cancel для скасування)."
         return ""
 
     async def admin_commands_loop(self) -> None:
+        await self.tg_request("deleteWebhook", {"drop_pending_updates": False})
         await self.tg_request("setMyCommands", {
             "commands": [
                 {"command": "menu", "description": "Відкрити меню керування і ручної відправки"},
@@ -595,6 +695,7 @@ class IrpinAlertBot:
                 {"command": "status", "description": "Поточний стан бота"},
             ]
         })
+        print(f"[BOT] Listening (without ADMIN_TELEGRAM_ID lock). Source: єТривога Бучанський район", flush=True)
         offset = 0
         while True:
             res = await self.tg_request("getUpdates", {"offset": offset, "timeout": 25})
@@ -602,65 +703,71 @@ class IrpinAlertBot:
                 for upd in res.get("result", []):
                     offset = upd["update_id"] + 1
 
-                    # Обробка натискань кнопок меню
                     cb = upd.get("callback_query")
                     if cb:
-                        from_id = cb.get("from", {}).get("id")
-                        if from_id != CONFIG["ADMIN_TELEGRAM_ID"]:
+                        chat_id = (cb.get("message") or {}).get("chat", {}).get("id") or cb.get("from", {}).get("id")
+                        if not chat_id:
                             continue
-                        data = cb.get("data", "")
+                        self.remember_admin_chat(chat_id)
                         await self.tg_request("answerCallbackQuery", {"callback_query_id": cb["id"]})
-                        reply = await self.handle_admin_action(data)
+                        reply = await self.handle_admin_action(chat_id, cb.get("data", ""))
                         if reply:
-                            await self.notify_admin(reply, reply_markup=self.build_admin_menu())
+                            await self.reply_chat(chat_id, reply, reply_markup=self.build_admin_menu())
                         continue
 
                     msg = upd.get("message") or {}
-                    from_id = msg.get("from", {}).get("id")
+                    chat_id = msg.get("chat", {}).get("id")
                     text = (msg.get("text") or "").strip()
-                    if from_id != CONFIG["ADMIN_TELEGRAM_ID"] or not text:
+                    if not chat_id or not text:
                         continue
 
+                    self.remember_admin_chat(chat_id)
+
                     if text in ("/start", "/menu"):
-                        self.awaiting_custom_text = False
-                        await self.send_menu()
+                        self.awaiting_custom_text_chats.discard(chat_id)
+                        await self.reply_chat(chat_id, self.format_status_text(), reply_markup=self.build_admin_menu())
                     elif text == "/cancel":
-                        self.awaiting_custom_text = False
-                        await self.notify_admin("Скасовано.", reply_markup=self.build_admin_menu())
+                        self.awaiting_custom_text_chats.discard(chat_id)
+                        await self.reply_chat(chat_id, "Скасовано.", reply_markup=self.build_admin_menu())
                     elif text.startswith("/say "):
                         custom = text[5:].strip()
                         ok, _ = sanitize_opsec(custom)
                         if not ok:
-                            await self.notify_admin("🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.")
+                            await self.reply_chat(chat_id, "🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.")
                         else:
                             msg_id = await self.send_channel(custom, detect_perf=time.perf_counter())
-                            await self.notify_admin(f"📨 Надіслано в канал (#{msg_id})", reply_markup=self.build_admin_menu())
-                    elif self.awaiting_custom_text and not text.startswith("/"):
-                        self.awaiting_custom_text = False
+                            await self.reply_chat(chat_id, f"📨 Надіслано в канал (#{msg_id})", reply_markup=self.build_admin_menu())
+                    elif chat_id in self.awaiting_custom_text_chats and not text.startswith("/"):
+                        self.awaiting_custom_text_chats.discard(chat_id)
                         ok, _ = sanitize_opsec(text)
                         if not ok:
-                            await self.notify_admin("🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.", reply_markup=self.build_admin_menu())
+                            await self.reply_chat(chat_id, "🛡 Блок безпеки: текст містить згадку ППО/прильоту/координат.", reply_markup=self.build_admin_menu())
                         else:
                             msg_id = await self.send_channel(text, detect_perf=time.perf_counter())
-                            await self.notify_admin(f"📨 Надіслано в канал (#{msg_id})", reply_markup=self.build_admin_menu())
+                            await self.reply_chat(chat_id, f"📨 Надіслано в канал (#{msg_id})", reply_markup=self.build_admin_menu())
                     elif text == "/pause":
-                        await self.notify_admin(await self.handle_admin_action("cmd:pause"), reply_markup=self.build_admin_menu())
+                        await self.reply_chat(chat_id, await self.handle_admin_action(chat_id, "cmd:pause"), reply_markup=self.build_admin_menu())
                     elif text == "/resume":
-                        await self.notify_admin(await self.handle_admin_action("cmd:resume"), reply_markup=self.build_admin_menu())
+                        await self.reply_chat(chat_id, await self.handle_admin_action(chat_id, "cmd:resume"), reply_markup=self.build_admin_menu())
                     elif text == "/schedule":
-                        await self.notify_admin(await self.handle_admin_action("cmd:schedule"), reply_markup=self.build_admin_menu())
+                        await self.reply_chat(chat_id, await self.handle_admin_action(chat_id, "cmd:schedule"), reply_markup=self.build_admin_menu())
                     elif text == "/latency":
-                        await self.notify_admin(await self.handle_admin_action("cmd:latency"), reply_markup=self.build_admin_menu())
+                        await self.reply_chat(chat_id, await self.handle_admin_action(chat_id, "cmd:latency"), reply_markup=self.build_admin_menu())
                     elif text == "/status":
-                        await self.send_menu()
+                        await self.reply_chat(chat_id, self.format_status_text(), reply_markup=self.build_admin_menu())
             await asyncio.sleep(0.5)
 
     async def run(self) -> None:
+        if not self.secrets.BOT_TOKEN:
+            raise RuntimeError("BOT_TOKEN не задано у змінних середовища (Railway Variables)!")
+        print("[BOT] Starting Irpin Alert Bot (єТривога Бучанський район)...", flush=True)
         connector = aiohttp.TCPConnector(limit=20, keepalive_timeout=60)
         async with aiohttp.ClientSession(connector=connector) as session:
             self.session = session
             self.alerts_client = AlertsClient(
                 session,
+                CONFIG["ETRYVOGA_CHANNEL_URL"],
+                CONFIG["TARGET_KEYWORDS_BUCHA"],
                 self.secrets.ALERTS_IN_UA_TOKEN,
                 self.secrets.UKRAINE_ALARM_TOKEN,
             )
@@ -750,7 +857,7 @@ on:
     branches: [ "main" ]
 
 # ВАЖЛИВО: не використовуйте schedule/cron у GitHub Actions (затримка >= 5 хв).
-# Бот працює 24/7 на постійному сервері (Fly.io / Railway / VPS) без привʼязки до браузера.
+# Бот працює 24/7 на постійному сервері (Fly.io / Railway / VPS).
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -762,49 +869,50 @@ jobs:
           FLY_API_TOKEN: \${{ secrets.FLY_API_TOKEN }}
 `;
 
-  const envExample = `# Усі секрети зберігаються лише у GitHub Secrets / змінних хостингу (не в коді)
+  const envExample = `# Мінімально достатньо лише BOT_TOKEN та ID каналу!
+# ADMIN_TELEGRAM_ID не потрібен; тривоги по Бучанському району йдуть із ТГК єТривога автоматично.
 BOT_TOKEN=
+CHANNEL_MODE=${config.channelMode}
+TEST_CHANNEL_ID=${config.testChannelId}
+PROD_CHANNEL_ID=${config.prodChannelId}
+
+# Резервні джерела (не обовʼязкові)
 ALERTS_IN_UA_TOKEN=
 UKRAINE_ALARM_TOKEN=
 TELETHON_API_ID=
 TELETHON_API_HASH=
 TELETHON_SESSION=
-ADMIN_TELEGRAM_ID=${config.adminTelegramId}
-CHANNEL_MODE=${config.channelMode}
-TEST_CHANNEL_ID=${config.testChannelId}
-PROD_CHANNEL_ID=${config.prodChannelId}
 `;
 
-  const readmeMd = `# Irpin Alert Bot (24/7 Autonomous Worker)
+  const readmeMd = `# Irpin Alert Bot (Бучанський район · ТГК єТривога)
 
-Бот працює повністю автономно 24/7 на постійному сервері (Railway, Fly.io або VPS) і **не залежить від відкритої вкладки браузера чи входу в акаунт**.
+Автономний бот 24/7 для Ірпеня (Бучанський район).
+- **Без ADMIN_TELEGRAM_ID**: напишіть \`/start\` або \`/menu\` у боті, щоб відкрити меню ручної відправки.
+- **ТГК єТривога**: бере тривоги і відбої саме для **Бучанського району** з каналу \`t.me/UkraineAlarmSignal\` без жодних додаткових API-токенів.
 
-## Швидкий запуск на VPS (Ubuntu/Debian) з автоперезапуском:
-\`\`\`bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env && nano .env  # заповніть токени
-sudo cp irpin-alert-bot.service /etc/systemd/system/
-sudo systemctl enable --now irpin-alert-bot
-\`\`\`
-
-## Або деплой на Railway / Fly.io:
-1. Завантажте цей проєкт у приватний GitHub-репозиторій.
-2. Додайте змінні з \`.env.example\` у розділ Variables (Railway) або Secrets (Fly.io / GitHub).
-3. Сервіс працює як постійний worker (\`Dockerfile\` / \`fly.toml\` / \`railway.json\`) без холодних стартів і без cron.
+## Перемінні у Railway (Variables):
+Обовʼязково додайте лише:
+- \`BOT_TOKEN\` — токен від \`@BotFather\`
+- \`TEST_CHANNEL_ID\` або \`PROD_CHANNEL_ID\` — ID вашого каналу (напр. \`-100...\`), де бот є адміністратором.
 `;
 
   return [
     {
       path: 'bot.py',
       language: 'python',
-      description: 'Головний асинхронний процес бота (24/7, графік Europe/Kyiv, 429 retry, /pause, /resume, /latency)',
+      description: 'Головний процес бота: меню /start /menu без ADMIN_ID, Бучанський район із ТГК єТривога',
       content: botPy,
+    },
+    {
+      path: 'alerts_client.py',
+      language: 'python',
+      description: 'Парсер ТГК єТривога (Бучанський район) + резерв alerts.in.ua / ukrainealarm.com',
+      content: alertsClientPy,
     },
     {
       path: 'config.py',
       language: 'python',
-      description: 'Центральна конфігурація CONFIG (джерела, пріоритети каналів, розклад, відстані)',
+      description: 'Конфігурація CONFIG (ключові слова Бучанського району, розклад, канали)',
       content: configPy,
     },
     {
@@ -814,28 +922,28 @@ sudo systemctl enable --now irpin-alert-bot
       content: messagesPy,
     },
     {
-      path: 'alerts_client.py',
+      path: 'state_store.py',
       language: 'python',
-      description: 'Клієнт офіційних API (alerts.in.ua + резерв ukrainealarm.com) з опитуванням 1-2с',
-      content: alertsClientPy,
+      description: 'Персистентне збереження стану, чатів меню та останнього поста єТривога',
+      content: stateStorePy,
     },
     {
       path: 'telethon_listener.py',
       language: 'python',
-      description: 'Подійний Telethon-слухач окремого акаунту-читача з перевіркою ППО/прильотів',
+      description: 'Додатковий Telethon-слухач (за бажанням)',
       content: telethonPy,
     },
     {
-      path: 'state_store.py',
-      language: 'python',
-      description: 'Персистентне збереження стану після перезапуску',
-      content: stateStorePy,
+      path: 'requirements.txt',
+      language: 'text',
+      description: 'Залежності Python 3.12',
+      content: requirementsTxt,
     },
     {
-      path: 'irpin-alert-bot.service',
-      language: 'ini',
-      description: 'Systemd сервіс для VPS з автоперезапуском 24/7 (Restart=always)',
-      content: systemdService,
+      path: 'Dockerfile',
+      language: 'dockerfile',
+      description: 'Контейнер для постійного 24/7 запуску на Railway / Fly.io',
+      content: dockerfile,
     },
     {
       path: 'railway.json',
@@ -846,37 +954,31 @@ sudo systemctl enable --now irpin-alert-bot
     {
       path: 'fly.toml',
       language: 'toml',
-      description: 'Конфігурація постійного worker-процесу на Fly.io (без холодних стартів)',
+      description: 'Конфігурація постійного worker-процесу на Fly.io',
       content: flyToml,
     },
     {
-      path: 'Dockerfile',
-      language: 'dockerfile',
-      description: 'Контейнер для постійного 24/7 запуску',
-      content: dockerfile,
-    },
-    {
-      path: 'requirements.txt',
-      language: 'text',
-      description: 'Залежності Python 3.12',
-      content: requirementsTxt,
+      path: 'irpin-alert-bot.service',
+      language: 'ini',
+      description: 'Systemd сервіс для VPS з автоперезапуском 24/7',
+      content: systemdService,
     },
     {
       path: '.github/workflows/deploy.yml',
       language: 'yaml',
-      description: 'CI/CD автодеплой з GitHub при push у main (без cron)',
+      description: 'CI/CD автодеплой з GitHub при push у main',
       content: githubDeployYml,
     },
     {
       path: '.env.example',
       language: 'text',
-      description: 'Шаблон змінних середовища (токени не потрапляють у код)',
+      description: 'Шаблон змінних середовища (лише BOT_TOKEN і ID каналу)',
       content: envExample,
     },
     {
       path: 'README.md',
       language: 'markdown',
-      description: 'Інструкція запуску 24/7 на VPS, Railway або Fly.io',
+      description: 'Швидка інструкція запуску на Railway',
       content: readmeMd,
     },
   ];

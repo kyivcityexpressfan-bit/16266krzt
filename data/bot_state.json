@@ -6,13 +6,13 @@
   "morningStatusSentForCurrentAlert": false,
   "paused": false,
   "manualOverrideActive": false,
-  "autonomousMode": "simulation",
-  "simulatedKyivTime": "11:20",
-  "simulatedKyivWeekday": 3,
-  "effectiveKyivTime": "11:20",
-  "effectiveKyivWeekday": 3,
-  "withinSchedule": true,
-  "canPublishToChannel": true,
+  "autonomousMode": "live_env",
+  "simulatedKyivTime": null,
+  "simulatedKyivWeekday": 4,
+  "effectiveKyivTime": "02:53",
+  "effectiveKyivWeekday": 4,
+  "withinSchedule": false,
+  "canPublishToChannel": false,
   "lastMessageAtIso": null,
   "lastEventLatencyMs": 38,
   "avgLatencyMs": 41,
@@ -23,19 +23,19 @@
   "rateLimitRetryAfterSec": 0,
   "sources": {
     "primary": {
-      "name": "alerts.in.ua",
+      "name": "ТГК єТривога (Бучанський район)",
       "role": "primary",
       "status": "online",
-      "lastSuccessIso": "2026-12-17T00:37:20.499Z",
+      "lastSuccessIso": "2026-12-17T00:53:37.058Z",
       "downSinceIso": null,
       "downSeconds": 0,
       "adminAlerted": false
     },
     "backup": {
-      "name": "ukrainealarm.com",
+      "name": "alerts.in.ua / ukrainealarm.com",
       "role": "backup",
       "status": "online",
-      "lastSuccessIso": "2026-12-17T00:37:20.499Z",
+      "lastSuccessIso": "2026-12-17T00:53:37.058Z",
       "downSinceIso": null,
       "downSeconds": 0,
       "adminAlerted": false
@@ -44,7 +44,7 @@
       "name": "Telethon Reader (окремий акаунт)",
       "role": "telethon",
       "status": "online",
-      "lastSuccessIso": "2026-12-17T00:37:20.499Z",
+      "lastSuccessIso": "2026-12-17T00:53:37.058Z",
       "downSinceIso": null,
       "downSeconds": 0,
       "adminAlerted": false
@@ -54,25 +54,26 @@
   "adminMessages": [],
   "latencyHistory": [
     {
-      "id": "i0wnkam3",
-      "event": "Ініціалізація рушія (in-memory)",
+      "id": "1ans362h",
+      "event": "Ініціалізація рушія (ТГК єТривога · Бучанський район)",
       "detectToSendMs": 38,
-      "timestampIso": "2026-12-17T00:37:20.499Z"
+      "timestampIso": "2026-12-17T00:53:37.058Z"
     }
   ],
   "auditLogs": [
     {
-      "id": "4gqktep3",
-      "timestampIso": "2026-12-17T00:37:20.499Z",
-      "kyivTimeStr": "02:37",
+      "id": "7e2mjpgw",
+      "timestampIso": "2026-12-17T00:53:37.058Z",
+      "kyivTimeStr": "02:53",
       "category": "logic",
-      "message": "Бот ініціалізовано. Для 24/7 роботи поза браузером запустіть Python-воркер на VPS / Fly.io / Railway або додайте токени в Secrets."
+      "message": "Серверний воркер запущено: читання тривог Бучанського району з ТГК єТривога без ADMIN_TELEGRAM_ID."
     }
   ],
   "config": {
     "pollIntervalSec": 1.5,
     "primarySource": "alerts.in.ua",
     "backupSource": "ukrainealarm.com",
+    "targetLocationLabel": "Бучанський район (Ірпінь)",
     "sourceTimeoutAlertSec": 30,
     "scheduleStart": "07:00",
     "scheduleEnd": "17:00",
@@ -91,7 +92,6 @@
     "channelMode": "test",
     "testChannelId": "-1002199990001",
     "prodChannelId": "-1002188880002",
-    "adminTelegramId": "519482710",
     "monitoringChannels": [
       {
         "id": "ch1",
@@ -122,6 +122,7 @@
         "enabled": true
       }
     ],
+    "adminTelegramId": "519482710",
     "abkMonitorUrl": "https://abk-monitor.local"
   },
   "messages": {

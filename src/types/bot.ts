@@ -10,8 +10,9 @@ export interface MonitoringChannel {
 
 export interface BotConfig {
   pollIntervalSec: number;
-  primarySource: 'alerts.in.ua' | 'ukrainealarm.com';
-  backupSource: 'ukrainealarm.com' | 'alerts.in.ua';
+  primarySource: 'etryvoga' | 'alerts.in.ua' | 'ukrainealarm.com';
+  backupSource: 'alerts.in.ua' | 'ukrainealarm.com' | 'etryvoga';
+  targetLocationLabel: string;
   sourceTimeoutAlertSec: number;
   scheduleStart: string; // HH:MM Europe/Kyiv
   scheduleEnd: string;   // HH:MM Europe/Kyiv
@@ -24,7 +25,6 @@ export interface BotConfig {
   channelMode: 'test' | 'production';
   testChannelId: string;
   prodChannelId: string;
-  adminTelegramId: string;
   monitoringChannels: MonitoringChannel[];
 }
 
@@ -54,7 +54,6 @@ export interface AdminMessage {
   text: string;
   timestampIso: string;
   kyivTimeStr: string;
-  authorized: boolean;
   hasInlineMenu?: boolean;
 }
 
