@@ -1,0 +1,327 @@
+{
+  "currentLevel": "clear",
+  "officialApiAlertActive": false,
+  "lastAlertMessageId": null,
+  "carryoverPendingAllClear": false,
+  "morningStatusSentForCurrentAlert": false,
+  "paused": false,
+  "manualOverrideActive": false,
+  "simulatedKyivTime": "11:20",
+  "simulatedKyivWeekday": 3,
+  "effectiveKyivTime": "11:20",
+  "effectiveKyivWeekday": 3,
+  "withinSchedule": true,
+  "canPublishToChannel": true,
+  "lastMessageAtIso": null,
+  "lastEventLatencyMs": 38,
+  "avgLatencyMs": 41,
+  "totalPublished": 0,
+  "totalSuppressed": 0,
+  "opsecBlockedCount": 0,
+  "rateLimitWaitUntilIso": null,
+  "rateLimitRetryAfterSec": 0,
+  "sources": {
+    "primary": {
+      "name": "alerts.in.ua",
+      "role": "primary",
+      "status": "online",
+      "lastSuccessIso": "2026-12-16T23:58:43.349Z",
+      "downSinceIso": null,
+      "downSeconds": 0,
+      "adminAlerted": false
+    },
+    "backup": {
+      "name": "ukrainealarm.com",
+      "role": "backup",
+      "status": "online",
+      "lastSuccessIso": "2026-12-16T23:58:43.349Z",
+      "downSinceIso": null,
+      "downSeconds": 0,
+      "adminAlerted": false
+    },
+    "telethon": {
+      "name": "Telethon Reader (@irpin_reader)",
+      "role": "telethon",
+      "status": "online",
+      "lastSuccessIso": "2026-12-16T23:58:43.349Z",
+      "downSinceIso": null,
+      "downSeconds": 0,
+      "adminAlerted": false
+    }
+  },
+  "oblasts": [
+    {
+      "id": "kyiv-city",
+      "nameUk": "м. Київ",
+      "nameEn": "Kyiv City",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "kyiv",
+      "nameUk": "Київська область",
+      "nameEn": "Kyiv Oblast",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "chernihiv",
+      "nameUk": "Чернігівська область",
+      "nameEn": "Chernihiv",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "sumy",
+      "nameUk": "Сумська область",
+      "nameEn": "Sumy",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "zhytomyr",
+      "nameUk": "Житомирська область",
+      "nameEn": "Zhytomyr",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "rivne",
+      "nameUk": "Рівненська область",
+      "nameEn": "Rivne",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "volyn",
+      "nameUk": "Волинська область",
+      "nameEn": "Volyn",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "lviv",
+      "nameUk": "Львівська область",
+      "nameEn": "Lviv",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "zakarpattia",
+      "nameUk": "Закарпатська область",
+      "nameEn": "Zakarpattia",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "ivano-frankivsk",
+      "nameUk": "Івано-Франківська область",
+      "nameEn": "Ivano-Frankivsk",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "ternopil",
+      "nameUk": "Тернопільська область",
+      "nameEn": "Ternopil",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "chernivtsi",
+      "nameUk": "Чернівецька область",
+      "nameEn": "Chernivtsi",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "khmelnytskyi",
+      "nameUk": "Хмельницька область",
+      "nameEn": "Khmelnytskyi",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "vinnytsia",
+      "nameUk": "Вінницька область",
+      "nameEn": "Vinnytsia",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "cherkasy",
+      "nameUk": "Черкаська область",
+      "nameEn": "Cherkasy",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "poltava",
+      "nameUk": "Полтавська область",
+      "nameEn": "Poltava",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "kharkiv",
+      "nameUk": "Харківська область",
+      "nameEn": "Kharkiv",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "kirovohrad",
+      "nameUk": "Кіровоградська область",
+      "nameEn": "Kirovohrad",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "dnipropetrovsk",
+      "nameUk": "Дніпропетровська область",
+      "nameEn": "Dnipropetrovsk",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "donetsk",
+      "nameUk": "Донецька область",
+      "nameEn": "Donetsk",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "luhansk",
+      "nameUk": "Луганська область",
+      "nameEn": "Luhansk",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "zaporizhzhia",
+      "nameUk": "Запорізька область",
+      "nameEn": "Zaporizhzhia",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "kherson",
+      "nameUk": "Херсонська область",
+      "nameEn": "Kherson",
+      "alert": true,
+      "alertType": "artillery",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "mykolaiv",
+      "nameUk": "Миколаївська область",
+      "nameEn": "Mykolaiv",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "odesa",
+      "nameUk": "Одеська область",
+      "nameEn": "Odesa",
+      "alert": false,
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    },
+    {
+      "id": "crimea",
+      "nameUk": "АР Крим",
+      "nameEn": "AR Crimea",
+      "alert": true,
+      "alertType": "air",
+      "updatedAt": "2026-12-16T23:58:43.349Z"
+    }
+  ],
+  "activeVectors": [],
+  "channelPosts": [],
+  "adminMessages": [],
+  "latencyHistory": [
+    {
+      "id": "q6c252nd",
+      "event": "Ініціалізація рушія (in-memory)",
+      "detectToSendMs": 38,
+      "timestampIso": "2026-12-16T23:58:43.349Z"
+    }
+  ],
+  "auditLogs": [
+    {
+      "id": "dr049eob",
+      "timestampIso": "2026-12-16T23:58:43.349Z",
+      "kyivTimeStr": "11:20",
+      "category": "logic",
+      "message": "Бот ініціалізовано. Постійне зʼєднання активне, стан завантажено з диску."
+    }
+  ],
+  "config": {
+    "pollIntervalSec": 1.5,
+    "primarySource": "alerts.in.ua",
+    "backupSource": "ukrainealarm.com",
+    "sourceTimeoutAlertSec": 30,
+    "scheduleStart": "07:00",
+    "scheduleEnd": "17:00",
+    "activeDays": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "minConfirmSources": 2,
+    "confirmWindowSec": 90,
+    "targetCooldownMin": 5,
+    "yellowDistanceKm": 60,
+    "redDistanceKm": 25,
+    "channelMode": "test",
+    "testChannelId": "-1002199990001",
+    "prodChannelId": "-1002188880002",
+    "adminTelegramId": "519482710",
+    "abkMonitorUrl": "https://abk-monitor.local",
+    "monitoringChannels": [
+      {
+        "id": "ch1",
+        "handle": "@kpszsu",
+        "title": "Повітряні Сили ЗС України",
+        "priority": 10,
+        "enabled": true
+      },
+      {
+        "id": "ch2",
+        "handle": "@kyiv_monitor",
+        "title": "Монітор Київщина / Ірпінь",
+        "priority": 9,
+        "enabled": true
+      },
+      {
+        "id": "ch3",
+        "handle": "@vanek_nikolaev",
+        "title": "Николаевский Ванёк",
+        "priority": 8,
+        "enabled": true
+      },
+      {
+        "id": "ch4",
+        "handle": "@war_monitor_ua",
+        "title": "Оперативний Монітор",
+        "priority": 7,
+        "enabled": true
+      }
+    ]
+  },
+  "messages": {
+    "targetMovement": "Увага! Зафіксовано рух цілі у напрямку міста✈️ Будьте обережні! #попередня_інформація",
+    "yellowAlert": "🟡Увага! Оголошено повітряну загрозу - жовтий рівень. Підготуйте речі та за вказівкою вчителя прямуйте до укриття. Зберігайте спокій!",
+    "redAlert": "🔴Увага! Оголошено повітряну загрозу - червоний рівень! Негайно прямуйте до укриття школи та залишайтеся там до відбою!",
+    "allClear": "🟢Відбій повітряної загрози🟢 Можна повертатися до своїх класів. Бережіть себе!"
+  }
+}

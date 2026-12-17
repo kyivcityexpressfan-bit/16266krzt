@@ -1,0 +1,6 @@
+{
+  "name": "ABK Monitor · Irpin Alert Bot",
+  "description": "Operational command center, ABK Monitor tactical map, real-time state machine simulator, and production Python Telegram alert bot generator for Irpin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
